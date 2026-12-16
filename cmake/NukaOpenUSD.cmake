@@ -12,8 +12,11 @@ if(NOT EXISTS "${NK_OPENUSD_ROOT}/pxrConfig.cmake")
         COMMAND_ERROR_IS_FATAL ANY)
 endif()
 find_package(pxr CONFIG REQUIRED PATHS "${NK_OPENUSD_ROOT}" NO_DEFAULT_PATH)
-# The pxr headers include TBB 2020's deprecated task.h, which prints a notice per translation unit.
+# The pxr headers include TBB 2020's deprecated task.h and GCC's ext/hash_set.
 set_property(TARGET arch APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS TBB_SUPPRESS_DEPRECATED_MESSAGES=1)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_property(TARGET arch APPEND PROPERTY INTERFACE_COMPILE_OPTIONS -Wno-deprecated)
+endif()
 if(WIN32)
     # The pxr headers pull in TBB's <windows.h>, whose min/max macros break them; OpenUSD builds
     # itself with NOMINMAX but its exported targets do not pass it on.

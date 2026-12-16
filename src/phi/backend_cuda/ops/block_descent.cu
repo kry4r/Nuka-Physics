@@ -2970,6 +2970,34 @@ Status OpRecordTelemetry(const ModelView&, const DataView& data, const void* par
     return cudaGetLastError() == cudaSuccess ? Status::Ok : Status::Failed;
 }
 
+inline cudaError_t GetCaptureInfoEdgeData(cudaStream_t stream, cudaStreamCaptureStatus* status,
+                                          cudaGraph_t* graph, const cudaGraphNode_t** deps = nullptr,
+                                          const cudaGraphEdgeData** edges = nullptr, size_t* count = nullptr) {
+#if CUDART_VERSION >= 13000
+    return cudaStreamGetCaptureInfo(stream, status, nullptr, graph, deps, edges, count);
+#else
+    return cudaStreamGetCaptureInfo_v3(stream, status, nullptr, graph, deps, edges, count);
+#endif
+}
+
+inline cudaError_t AddGraphNodeEdgeData(cudaGraphNode_t* node, cudaGraph_t graph, const cudaGraphNode_t* deps,
+                                        const cudaGraphEdgeData* edges, size_t count, cudaGraphNodeParams* params) {
+#if CUDART_VERSION >= 13000
+    return cudaGraphAddNode(node, graph, deps, edges, count, params);
+#else
+    return cudaGraphAddNode_v2(node, graph, deps, edges, count, params);
+#endif
+}
+
+inline cudaError_t UpdateCaptureDepsEdgeData(cudaStream_t stream, cudaGraphNode_t* deps,
+                                             const cudaGraphEdgeData* edges, size_t count, unsigned int flags) {
+#if CUDART_VERSION >= 13000
+    return cudaStreamUpdateCaptureDependencies(stream, deps, edges, count, flags);
+#else
+    return cudaStreamUpdateCaptureDependencies_v2(stream, deps, edges, count, flags);
+#endif
+}
+
 Status SolveBlockDescent(const ModelView& model, const DataView& data,
                            const void* params, cudaStream_t stream) {
     const auto* p = static_cast<const BlockDescentSolveParams*>(params);
@@ -3301,10 +3329,10 @@ Status SolveBlockDescent(const ModelView& model, const DataView& data,
         const cudaGraphEdgeData* edges = nullptr;
         size_t dependency_count = 0u;
         cudaGraphConditionalHandle loop{};
-        if (cudaStreamGetCaptureInfo(stream, &capture, nullptr, &graph) != cudaSuccess ||
+        if (GetCaptureInfoEdgeData(stream, &capture, &graph) != cudaSuccess ||
             cudaGraphConditionalHandleCreate(&loop, graph, 0u, 0u) != cudaSuccess ||
             finish(stream, loop, true) != Status::Ok ||
-            cudaStreamGetCaptureInfo(stream, &capture, nullptr, &graph, &dependencies, &edges,
+            GetCaptureInfoEdgeData(stream, &capture, &graph, &dependencies, &edges,
                 &dependency_count) != cudaSuccess) return Status::Failed;
         cudaGraphNodeParams node_params{};
         node_params.type = cudaGraphNodeTypeConditional;
@@ -3313,8 +3341,8 @@ Status SolveBlockDescent(const ModelView& model, const DataView& data,
         node_params.conditional.size = 1u;
         cudaGraphNode_t node = nullptr;
         cudaStream_t body = nullptr;
-        if (cudaGraphAddNode(&node, graph, dependencies, edges, dependency_count, &node_params) != cudaSuccess ||
-            cudaStreamUpdateCaptureDependencies(stream, &node, nullptr, 1u,
+        if (AddGraphNodeEdgeData(&node, graph, dependencies, edges, dependency_count, &node_params) != cudaSuccess ||
+            UpdateCaptureDepsEdgeData(stream, &node, nullptr, 1u,
                 cudaStreamSetCaptureDependencies) != cudaSuccess ||
             cudaStreamCreateWithFlags(&body, cudaStreamNonBlocking) != cudaSuccess) return Status::Failed;
         cudaGraph_t captured = nullptr;
@@ -3462,7 +3490,7 @@ Status OpBlockDescentSolve(const ModelView& model, const DataView& data,
     }
     cudaGraph_t graph = nullptr;
     cudaGraphConditionalHandle condition{};
-    if (cudaStreamGetCaptureInfo(stream, &capture, nullptr, &graph) != cudaSuccess ||
+    if (GetCaptureInfoEdgeData(stream, &capture, &graph) != cudaSuccess ||
         cudaGraphConditionalHandleCreate(&condition, graph, 0u, 0u) != cudaSuccess)
         return Status::Failed;
     LaunchCuda(SetPositionConditionKernel, dim3(1u), dim3(1u), 0u, stream, s, condition);
@@ -3470,7 +3498,7 @@ Status OpBlockDescentSolve(const ModelView& model, const DataView& data,
     const cudaGraphNode_t* dependencies = nullptr;
     const cudaGraphEdgeData* edges = nullptr;
     size_t dependency_count = 0u;
-    if (cudaStreamGetCaptureInfo(stream, &capture, nullptr, &graph, &dependencies, &edges,
+    if (GetCaptureInfoEdgeData(stream, &capture, &graph, &dependencies, &edges,
             &dependency_count) != cudaSuccess) return Status::Failed;
     cudaGraphNodeParams conditional{};
     conditional.type = cudaGraphNodeTypeConditional;
@@ -3479,8 +3507,8 @@ Status OpBlockDescentSolve(const ModelView& model, const DataView& data,
     conditional.conditional.size = 1u;
     cudaGraphNode_t node = nullptr;
     cudaStream_t body = nullptr;
-    if (cudaGraphAddNode(&node, graph, dependencies, edges, dependency_count, &conditional) != cudaSuccess ||
-        cudaStreamUpdateCaptureDependencies(stream, &node, nullptr, 1u, cudaStreamSetCaptureDependencies) != cudaSuccess ||
+    if (AddGraphNodeEdgeData(&node, graph, dependencies, edges, dependency_count, &conditional) != cudaSuccess ||
+        UpdateCaptureDepsEdgeData(stream, &node, nullptr, 1u, cudaStreamSetCaptureDependencies) != cudaSuccess ||
         cudaStreamCreateWithFlags(&body, cudaStreamNonBlocking) != cudaSuccess) return Status::Failed;
     cudaGraph_t captured = nullptr;
     const bool recorded = cudaStreamBeginCaptureToGraph(body, conditional.conditional.phGraph_out[0],

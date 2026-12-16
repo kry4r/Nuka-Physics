@@ -332,10 +332,17 @@ Plan* BackendPlanCreateImpl(Backend* b, const ModelView& model,
         metrics.copies += type == cudaGraphNodeTypeMemcpy;
     }
     size_t edge_count = 0u;
+#if CUDART_VERSION >= 13000
     cudaGraphGetEdges(graph, nullptr, nullptr, nullptr, &edge_count);
     std::vector<cudaGraphNode_t> from(edge_count), to(edge_count);
     std::vector<cudaGraphEdgeData> edges(edge_count);
     cudaGraphGetEdges(graph, from.data(), to.data(), edges.data(), &edge_count);
+#else
+    cudaGraphGetEdges_v2(graph, nullptr, nullptr, nullptr, &edge_count);
+    std::vector<cudaGraphNode_t> from(edge_count), to(edge_count);
+    std::vector<cudaGraphEdgeData> edges(edge_count);
+    cudaGraphGetEdges_v2(graph, from.data(), to.data(), edges.data(), &edge_count);
+#endif
     for (const auto& edge : edges)
         metrics.early_launch_dependencies += edge.type == cudaGraphDependencyTypeProgrammatic;
     CudaPlan* plan = new (std::nothrow) CudaPlan{graph, exec, metrics, allows_child_graph};

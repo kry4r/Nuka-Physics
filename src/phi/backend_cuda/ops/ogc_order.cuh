@@ -1,7 +1,12 @@
 #pragma once
 
 #include <cub/device/device_segmented_radix_sort.cuh>
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 13000
 #include <cuda/iterator>
+#else
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/iterator/transform_iterator.h>
+#endif
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <limits>
@@ -59,11 +64,19 @@ struct SegmentOffset {
     }
 };
 
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 13000
 using Offsets = cuda::transform_iterator<SegmentOffset, cuda::counting_iterator<uint32_t>>;
 
 inline Offsets SegmentOffsets(uint32_t capacity, uint32_t envs, const uint32_t* counts, bool end) {
     return Offsets(cuda::counting_iterator<uint32_t>(0u), SegmentOffset{capacity, envs, counts, end});
 }
+#else
+using Offsets = thrust::transform_iterator<SegmentOffset, thrust::counting_iterator<uint32_t>>;
+
+inline Offsets SegmentOffsets(uint32_t capacity, uint32_t envs, const uint32_t* counts, bool end) {
+    return Offsets(thrust::counting_iterator<uint32_t>(0u), SegmentOffset{capacity, envs, counts, end});
+}
+#endif
 
 inline uint64_t ScratchBytes(uint32_t capacity, uint32_t envs) {
     const uint64_t items = uint64_t{capacity} * envs;
