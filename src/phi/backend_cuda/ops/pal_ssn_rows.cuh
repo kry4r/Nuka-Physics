@@ -33,11 +33,14 @@ __device__ inline Vec3 Dual(const System& a, const Head& h) {
     return y;
 }
 
+constexpr float kInitialPenaltyScale = 8;
+constexpr float kMaximumPenaltyScale = 128;
+
 __device__ inline float Penalty(float weight, float compliance, bool elliptic) {
     if (elliptic && compliance > 0) return float(fmin(double(FLT_MAX), 1024.0 / compliance));
     if (compliance > 0 && weight <= 128.0 * compliance)
         return float(fmin(double(FLT_MAX), 2.0 / compliance));
-    return weight > 0 ? float(fmin(16.0 / (weight + compliance), double(FLT_MAX))) : 1.0f;
+    return weight > 0 ? float(fmin(double(kInitialPenaltyScale) / (weight + compliance), double(FLT_MAX))) : 1.0f;
 }
 
 __device__ inline aug::TangentTerm Response(Law law, Vec3 y, float rho, float tangent, Vec3 r) {
@@ -287,9 +290,9 @@ static __device__ __noinline__ Vec3 Advance(const System& a, Head& h, bool& proj
     const float defect = MaxAbs(error);
     if (defect > a.p.velocity_tolerance && defect > 0.25f * h.previous && !law.elliptic) {
         if (h.weight > 0 && (!law.cone || error.x > a.p.velocity_tolerance))
-            h.penalty = fmaxf(h.penalty, fminf(4 * h.penalty, 256 / h.weight));
+            h.penalty = fmaxf(h.penalty, fminf(4 * h.penalty, kMaximumPenaltyScale / h.weight));
         if (h.tangent_weight > 0 && error.y > a.p.velocity_tolerance)
-            h.tangent_penalty = fminf(4 * h.tangent_penalty, 256 / h.tangent_weight);
+            h.tangent_penalty = fminf(4 * h.tangent_penalty, kMaximumPenaltyScale / h.tangent_weight);
     }
     h.previous = defect;
     if (!a.position) a.s.penalty[h.slot] = h.penalty;
