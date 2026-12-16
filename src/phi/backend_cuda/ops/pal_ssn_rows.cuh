@@ -147,9 +147,15 @@ static __device__ __noinline__ void Forward(const System& a, const Head& h, Vect
         const auto& t = a.s.terms[i];
         if (a.IsDense(t.owner)) {
             const auto& b = a.s.dense[t.owner - a.p.total_particle_count];
-            const uint32_t n = !a.position && v == Vector::State && !b.dimension &&
-                t.owner - a.p.total_particle_count < a.p.total_body_count ? kRigid : b.dimension;
-            for (uint32_t d = 0; d < n; ++d) {
+            if (!b.dimension && (a.position || v != Vector::State)) continue;
+            const auto span = t.span;
+            if (span.single != 0) {
+                const auto& x = b.x[span.first];
+                const double u = v == Vector::State ? double(x.u) + x.tail : v == Vector::Search ? x.d : x.step;
+                values[0] += double(span.single) * u;
+                continue;
+            }
+            for (uint32_t d = span.first; d < span.end; ++d) {
                 const auto& x = b.x[d];
                 const double u = v == Vector::State ? double(x.u) + x.tail : v == Vector::Search ? x.d : x.step;
                 const Vec3 j = a.Column(t.owner, h, x.root);

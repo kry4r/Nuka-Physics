@@ -145,20 +145,58 @@ __device__ void Sift(uint32_t* array, uint32_t root, uint32_t count) {
     array[root] = value;
 }
 
+// A warp sorts two registers per lane when all owners are dense blocks.
+__device__ void SortWarp(uint32_t* indices, uint32_t n, uint32_t lane) {
+    uint32_t low = lane < n ? indices[lane] : UINT_MAX;
+    uint32_t high = lane + 32 < n ? indices[lane + 32] : UINT_MAX;
+#pragma unroll
+    for (uint32_t width = 2; width <= 32; width *= 2) {
+#pragma unroll
+        for (uint32_t offset = width / 2; offset; offset /= 2) {
+            const auto a = __shfl_xor_sync(~0u, low, offset);
+            const auto b = __shfl_xor_sync(~0u, high, offset);
+            const bool ascending = ((lane & width) == 0) == ((lane & offset) == 0);
+            low = ascending ? min(low, a) : max(low, a);
+            high = ascending != (width == 32) ? min(high, b) : max(high, b);
+        }
+    }
+    if (n > 32) {
+        const uint32_t a = low;
+        low = min(a, high);
+        high = max(a, high);
+#pragma unroll
+        for (uint32_t offset = 16; offset; offset /= 2) {
+            const auto x = __shfl_xor_sync(~0u, low, offset);
+            const auto y = __shfl_xor_sync(~0u, high, offset);
+            low = lane & offset ? max(low, x) : min(low, x);
+            high = lane & offset ? max(high, y) : min(high, y);
+        }
+    }
+    if (lane < n) indices[lane] = low;
+    if (lane + 32 < n) indices[lane + 32] = high;
+}
+
+template<uint32_t lanes>
 __global__ void Canonicalize(const __grid_constant__ System a) {
     const auto& s = a.s;
     if (s.offsets[s.blocks] > a.p.incidence_per_env * a.p.env_count) return;
-    for (uint32_t owner = blockIdx.x * blockDim.x + threadIdx.x; owner < s.blocks; owner += blockDim.x * gridDim.x) {
+    const uint32_t lane = threadIdx.x % lanes;
+    for (uint32_t owner = (blockIdx.x * blockDim.x + threadIdx.x) / lanes; owner < s.blocks;
+         owner += blockDim.x * gridDim.x / lanes) {
         const uint32_t n = s.cursor[owner], first = s.offsets[owner];
         auto* indices = s.reverse + first;
-        for (uint32_t i = n / 2; i; --i) Sift(indices, i - 1, n);
-        for (uint32_t i = n; i > 1; --i) {
-            const auto top = indices[0];
-            indices[0] = indices[i - 1];
-            indices[i - 1] = top;
-            Sift(indices, 0, i - 1);
+        if (lanes == 32 && n <= 64) SortWarp(indices, n, lane);
+        else if (!lane) {
+            for (uint32_t i = n / 2; i; --i) Sift(indices, i - 1, n);
+            for (uint32_t i = n; i > 1; --i) {
+                const auto top = indices[0];
+                indices[0] = indices[i - 1];
+                indices[i - 1] = top;
+                Sift(indices, 0, i - 1);
+            }
         }
-        for (uint32_t i = 0; i < n; ++i) {
+        if (lanes == 32) __syncwarp();
+        for (uint32_t i = lane; i < n; i += lanes) {
             auto& t = s.terms[indices[i]];
             t.reverse = first + i;
             s.incidence[first + i] = s.heads[t.head].slot;
@@ -402,7 +440,11 @@ Status Prepare(const ModelView& model, const DataView& data, const System& a, cu
                 != cudaSuccess) return Status::Failed;
         const auto grid = [](uint32_t n) { return std::max(1u, std::min(1024u, (n + kThreads - 1) / kThreads)); };
         LaunchCuda(FillTerms, grid(s.rows), kThreads, 0, stream, a, PointMasses(data));
-        LaunchCuda(Canonicalize, grid(s.blocks), kThreads, 0, stream, a);
+        if (!p.total_particle_count && !p.total_grid_count) {
+            constexpr uint32_t warps = kThreads / 32;
+            const auto blocks = std::min(1024u, (s.blocks + warps - 1) / warps);
+            LaunchCuda(Canonicalize<32>, std::max(1u, blocks), kThreads, 0, stream, a);
+        } else LaunchCuda(Canonicalize<1>, grid(s.blocks), kThreads, 0, stream, a);
         if (p.total_particle_count || p.total_grid_count)
             LaunchCuda(InitializePoints, grid(p.total_particle_count + p.total_grid_count), kThreads, 0, stream, a, PointMasses(data));
         if (p.total_body_count || p.articulation_count) {

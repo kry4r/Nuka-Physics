@@ -39,7 +39,11 @@ struct Environment {
 constexpr uint32_t kForce = 1, kCurved = 2;
 struct Term {
     uint32_t owner, head, reverse;
-    Vec3 j[3];
+    struct Span { uint32_t first, end; float single; };
+    union {
+        Vec3 j[3]{};
+        Span span;
+    };
 };
 
 struct Head {

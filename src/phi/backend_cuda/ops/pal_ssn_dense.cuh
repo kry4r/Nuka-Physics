@@ -40,7 +40,13 @@ static __device__ __noinline__ void FactorWarp(const System& a, uint32_t env, ui
         double value = b.mass[at];
         if (!base) {
             for (uint32_t q = a.s.offsets[owner]; q < a.s.end[owner]; ++q) {
-                const auto& h = a.s.heads[a.s.effective[q]];
+                const auto& t = a.s.terms[a.s.effective[q]];
+                const auto& h = a.s.heads[t.head];
+                if (t.span.single != 0) {
+                    if (i == t.span.first && j == i)
+                        value += double(t.span.single) * (h.curvature.xx * t.span.single);
+                    continue;
+                }
                 const Vec3 left = a.Column(owner, h, b.x[i].root);
                 const Vec3 right = a.Column(owner, h, b.x[j].root);
                 value += Dot(left, h.curvature.Multiply(right));
@@ -75,6 +81,28 @@ static __device__ __noinline__ void FactorWarp(const System& a, uint32_t env, ui
 static __device__ __noinline__ void SolveWarp(const Dense& b, bool base, bool uncurved = false) {
     const uint32_t lane = threadIdx.x % warpSize, n = b.dimension;
     const double* l = base || uncurved ? b.inertia : b.factor;
+    if (n <= warpSize) {
+        const uint32_t row = min(lane, n - 1);
+        const double scale = l[row * n + row];
+        double x = base ? b.x[row].force : b.x[row].r;
+#pragma unroll 4
+        for (uint32_t k = 0; k < n; ++k) {
+            const double entry = lane > k && lane < n ? l[row * n + k] : 0;
+            const double pivot = __shfl_sync(~0u, x * scale, k);
+            if (lane == k) x = pivot;
+            else if (lane > k) x -= pivot * entry;
+        }
+#pragma unroll 4
+        for (uint32_t k = n; k > 0; --k) {
+            const double entry = lane < k - 1 ? l[(k - 1) * n + row] : 0;
+            const double pivot = __shfl_sync(~0u, x * scale, k - 1);
+            if (lane == k - 1) x = pivot;
+            else if (lane < k - 1) x -= pivot * entry;
+        }
+        if (lane < n) b.x[lane].z = float(x);
+        __syncwarp();
+        return;
+    }
     constexpr uint32_t width = (kMaxArticulationDof + 31) / 32;
     double x[width]{};
 #pragma unroll
@@ -106,14 +134,36 @@ static __device__ __noinline__ void SolveWarp(const Dense& b, bool base, bool un
     __syncwarp();
 }
 
-static __device__ __noinline__ double DenseResponse(const System& a, uint32_t owner, uint32_t slot) {
-    const auto& b = a.s.dense[owner - a.p.total_particle_count];
+// Store the nonzero interval of a scalar Jacobian in the dense owner's incidence slot.
+__device__ inline void BoundColumns(const System& a, const Head& h, Term& t) {
+    const auto id = t.owner - a.p.total_particle_count;
+    const auto& b = a.s.dense[id];
+    const uint32_t n = id < a.p.total_body_count ? kRigid : b.dimension;
+    t.span = {0, n, 0};
+    if (a.Axes(h) != 1) return;
+    uint32_t first = n, end = n;
+    float value = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const float j = a.DenseJ(t.owner, h.slot, b.x[i].root);
+        if (j != 0) {
+            first = min(i, first);
+            end = i + 1;
+            value = j;
+        }
+    }
+    t.span = {first, end, end == first + 1 ? value : 0};
+}
+
+static __device__ __noinline__ double DenseResponse(const System& a, const Term& t, uint32_t slot) {
+    const auto& b = a.s.dense[t.owner - a.p.total_particle_count];
+    const auto span = t.span;
     double y[kMaxArticulationDof];
     double result = 0;
-    for (uint32_t i = 0; i < b.dimension; ++i) {
+    for (uint32_t i = span.first; i < b.dimension; ++i) {
         const auto* l = b.inertia + i * b.dimension;
-        double v = a.DenseJ(owner, slot, b.x[i].root);
-        for (uint32_t j = 0; j < i; ++j) v -= y[j] * l[j];
+        double v = i >= span.end ? 0 : span.single != 0
+            ? span.single : a.DenseJ(t.owner, slot, b.x[i].root);
+        for (uint32_t j = span.first; j < i; ++j) v -= y[j] * l[j];
         y[i] = v * l[i];
         result += y[i] * y[i];
     }
@@ -146,10 +196,12 @@ static __device__ __noinline__ void InitializeHead(const System& a, Head& h) {
     h.fixed = a.Axes(h) == 1 && law.lower == law.upper && !law.contact;
     SymmetricMat3 metric{law.compliance.x, law.compliance.y, law.compliance.z, 0, 0, 0};
     SymmetricMat3 tangent{};
-    for (uint32_t q = h.first; !h.fixed && q < h.end; ++q) {
-        const auto& t = a.s.terms[q];
+    for (uint32_t q = h.first; q < h.end; ++q) {
+        auto& t = a.s.terms[q];
         if (a.IsDense(t.owner)) {
-            const auto response = DenseResponse(a, t.owner, h.slot);
+            BoundColumns(a, h, t);
+            if (h.fixed) continue;
+            const auto response = DenseResponse(a, t, h.slot);
             weight += response;
             metric.xx += float(response);
             if (law.cone && !law.elliptic) {
@@ -160,7 +212,7 @@ static __device__ __noinline__ void InitializeHead(const System& a, Head& h) {
             }
         } else {
             const auto& x = a.s.points[a.PointId(t.owner)];
-            if (!x.mass) continue;
+            if (h.fixed || !x.mass) continue;
             weight += Dot(t.j[0], x.inverse.Multiply(t.j[0]));
             metric.xx += t.j[0].LengthSq() / x.mass;
             if (law.cone && !law.elliptic) {
@@ -197,7 +249,7 @@ __device__ inline uint32_t ActiveTerms(const System& a, uint32_t owner, bool gra
         const uint32_t at = i + lane;
         const bool keep = at < limit && (a.s.live[at] & (gradient ? kForce : kCurved));
         const uint32_t mask = __ballot_sync(~0u, keep);
-        if (keep) indices[end + __popc(mask & ((1u << lane) - 1u))] = a.s.terms[a.s.reverse[at]].head;
+        if (keep) indices[end + __popc(mask & ((1u << lane) - 1u))] = a.s.reverse[at];
         end += __popc(mask);
     }
     __syncwarp();
@@ -215,10 +267,13 @@ static __device__ __noinline__ float DenseGather(const System& a, uint32_t id, u
         value += v * b.mass[i * b.dimension + j];
     }
     for (uint32_t q = a.s.offsets[owner]; q < end; ++q) {
-        const auto& h = a.s.heads[(gradient ? a.s.nonzero : a.s.effective)[q]];
+        const auto& t = a.s.terms[(gradient ? a.s.nonzero : a.s.effective)[q]];
+        if (i < t.span.first || i >= t.span.end) continue;
+        const auto& h = a.s.heads[t.head];
         if (!a.Enabled(h)) continue;
         const auto f = Load3(gradient ? h.impulse : h.product);
-        if (f.x || f.y || f.z) value += Dot(a.Column(owner, h, b.x[i].root), f);
+        if (t.span.single != 0) value += double(t.span.single) * f.x;
+        else if (f.x || f.y || f.z) value += Dot(a.Column(owner, h, b.x[i].root), f);
     }
     return float(value);
 }
