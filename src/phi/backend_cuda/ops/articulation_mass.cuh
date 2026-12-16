@@ -59,12 +59,27 @@ __device__ inline uint32_t ActualCrbaDof(const ArticulationDeviceState& state,
     return static_cast<uint32_t>(dof);
 }
 
+// A tree occupies a warp or the whole block. All collectives stay inside that group.
+template <bool Packed>
+struct TreeGroup {
+    static __device__ uint32_t Lane() { return Packed ? threadIdx.x % 32u : threadIdx.x; }
+    static __device__ uint32_t Width() { return Packed ? 32u : blockDim.x; }
+    static __device__ uint32_t Index() {
+        return Packed ? (blockIdx.x * blockDim.x + threadIdx.x) / 32u : blockIdx.x;
+    }
+    static __device__ void Sync() {
+        if constexpr (Packed) __syncwarp();
+        else __syncthreads();
+    }
+};
+
 // Shared DOF maps of one articulation, written by its first warp once per kernel while every warp counts: DOF ->
 // (link, component, ~0 for scalar joints), local link -> first DOF. Returns the DOF count, or ~0 on overflow.
+template <bool Packed = false>
 __device__ inline uint32_t BuildDofMaps(const ArticulationDeviceState& state, uint32_t articulation,
     uint32_t max_dof, uint32_t* dof_link, uint32_t* dof_component, uint32_t* link_dof, uint32_t* err_status) {
     const uint32_t lane = threadIdx.x % 32u;
-    const bool writes = threadIdx.x < 32u;
+    const bool writes = TreeGroup<Packed>::Lane() < 32u;
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
     uint32_t total = 0u;
@@ -84,8 +99,8 @@ __device__ inline uint32_t BuildDofMaps(const ArticulationDeviceState& state, ui
         }
         total += __shfl_sync(~0u, scan, 31u);
     }
-    if (total > max_dof && threadIdx.x == 0u) atomicOr(err_status, kEnvStatusDofOverflow);
-    __syncthreads();
+    if (total > max_dof && TreeGroup<Packed>::Lane() == 0u) atomicOr(err_status, kEnvStatusDofOverflow);
+    TreeGroup<Packed>::Sync();
     return total > max_dof ? ~0u : total;
 }
 
@@ -121,15 +136,18 @@ __forceinline__ __device__ void TransformForceTransposeLocal(
 }
 
 // Composite inertia preserves child order; independent columns fill the symmetric mass tile.
+template <bool Packed = false>
 __device__ inline void ComputeArticulationMass(ArticulationDeviceState state,
                                                   uint32_t max_dof,
                                                   LinkSpatialInertia* composite,
+                                                  const LinkSpatialTransform* transforms,
                                                   float* out_inertia_M,
                                                   const float* joint_damping,
                                                   float dt, ArticulationTreeView tree,
                                                   const uint32_t* link_dof) {
-    const uint32_t articulation = blockIdx.x;
-    const uint32_t lane = threadIdx.x;
+    using Group = TreeGroup<Packed>;
+    const uint32_t articulation = Group::Index();
+    const uint32_t lane = Group::Lane();
     if (articulation >= state.articulation_count) {
         return;
     }
@@ -139,28 +157,80 @@ __device__ inline void ComputeArticulationMass(ArticulationDeviceState state,
     const size_t tile_stride = static_cast<size_t>(max_dof) * max_dof;
     float* const M = out_inertia_M + static_cast<size_t>(articulation) * tile_stride;
 
-    for (size_t i = lane; i < tile_stride; i += blockDim.x) {
+    for (size_t i = lane; i < tile_stride; i += Group::Width()) {
         M[i] = 0.0f;
     }
 
-    for (uint32_t local = lane; local < count; local += blockDim.x) {
-        const uint32_t link = offset + local;
-        Copy36Local(state.link_inertia[link].I, composite[link].I);
-    }
-
-    __syncthreads();
-    for (uint32_t depth = tree.max_depth[articulation]; depth > 0u; --depth) {
-        for (uint32_t local = lane; local < count; local += blockDim.x) {
-            const uint32_t link = offset + local;
-            if (tree.depth[link] + 1u != depth) continue;
-            for (uint32_t index = tree.child_range[2u * link]; index < tree.child_range[2u * link + 1u]; ++index) {
-                const uint32_t child = tree.children[index];
-                float parent_delta[36];
-                TransformInertiaToParentLocal(state.link_xup[child], composite[child].I, parent_delta);
-                for (uint32_t i = 0u; i < 36u; ++i) composite[link].I[i] += parent_delta[i];
-            }
+    if constexpr (Packed) {
+        for (uint32_t i = lane; i < 36u * count; i += 32u) {
+            const uint32_t link = offset + i / 36u;
+            composite[i / 36u].I[i % 36u] = state.link_inertia[link].I[i % 36u];
         }
-        __syncthreads();
+        Group::Sync();
+        for (uint32_t depth = tree.max_depth[articulation]; depth > 0u; --depth) {
+            for (uint32_t first = 0u; first < count; first += 32u) {
+                const uint32_t link = offset + first + lane;
+                uint32_t parents = __ballot_sync(~0u, first + lane < count &&
+                    tree.depth[link] + 1u == depth && tree.child_range[2u * link] != tree.child_range[2u * link + 1u]);
+                // Six lanes form all columns of one parent's X^T I X, in original child order.
+                constexpr uint32_t parents_per_warp = 32u / 6u;
+                while (parents != 0u) {
+                    const int local = __fns(parents, 0u, 1 + int(lane / 6u));
+                    if (lane < parents_per_warp * 6u && local >= 0) {
+                        const uint32_t parent = offset + first + local;
+                        const uint32_t col = lane % 6u;
+                        float sum[6];
+#pragma unroll
+                        for (uint32_t r = 0; r < 6; ++r) sum[r] = composite[parent - offset].I[r * 6u + col];
+                        for (uint32_t index = tree.child_range[2u * parent];
+                             index < tree.child_range[2u * parent + 1u]; ++index) {
+                            const uint32_t child = tree.children[index];
+                            const float* x = transforms[child - offset].X;
+                            const float* inertia = composite[child - offset].I;
+                            float temp[6] = {};
+#pragma unroll
+                            for (uint32_t r = 0; r < 6; ++r)
+#pragma unroll
+                                for (uint32_t k = 0; k < 6; ++k)
+                                    temp[r] += inertia[r * 6u + k] * x[k * 6u + col];
+#pragma unroll
+                            for (uint32_t r = 0; r < 6; ++r) {
+                                float v = 0.0f;
+#pragma unroll
+                                for (uint32_t k = 0; k < 6; ++k) v += x[k * 6u + r] * temp[k];
+                                sum[r] += v;
+                            }
+                        }
+#pragma unroll
+                        for (uint32_t r = 0; r < 6; ++r) composite[parent - offset].I[r * 6u + col] = sum[r];
+                    }
+#pragma unroll
+                    for (uint32_t i = 0; i < parents_per_warp; ++i) parents &= parents - 1u;
+                }
+            }
+            Group::Sync();
+        }
+    } else {
+        for (uint32_t local = lane; local < count; local += Group::Width()) {
+            const uint32_t link = offset + local;
+            Copy36Local(state.link_inertia[link].I, composite[local].I);
+        }
+
+        Group::Sync();
+        for (uint32_t depth = tree.max_depth[articulation]; depth > 0u; --depth) {
+            for (uint32_t local = lane; local < count; local += Group::Width()) {
+                const uint32_t link = offset + local;
+                if (tree.depth[link] + 1u != depth) continue;
+                for (uint32_t index = tree.child_range[2u * link]; index < tree.child_range[2u * link + 1u]; ++index) {
+                    const uint32_t child = tree.children[index];
+                    float parent_delta[36];
+                    TransformInertiaToParentLocal(transforms[child - offset], composite[child - offset].I, parent_delta);
+                    for (uint32_t i = 0u; i < 36u; ++i) composite[local].I[i] += parent_delta[i];
+                }
+            }
+            Group::Sync();
+        }
+
     }
 
     const bool floating_root =
@@ -168,12 +238,12 @@ __device__ inline void ComputeArticulationMass(ArticulationDeviceState state,
         (state.parent_link[offset] == ~0u) &&
         (state.joint_type[offset] == ArticulationJointType::FloatingBase);
     if (floating_root && max_dof >= 6u) {
-        const float* const root_I = composite[offset].I;
-        for (uint32_t entry = lane; entry < 36u; entry += blockDim.x)
+        const float* const root_I = composite[0u].I;
+        for (uint32_t entry = lane; entry < 36u; entry += Group::Width())
             M[size_t{entry / 6u} * max_dof + entry % 6u] = root_I[entry];
     }
 
-    for (uint32_t local = lane; local < count; local += blockDim.x) {
+    for (uint32_t local = lane; local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         if (JointDofCountDevice(state.joint_type[link]) == 0u) {
             continue;
@@ -193,13 +263,13 @@ __device__ inline void ComputeArticulationMass(ArticulationDeviceState state,
             float force[6];
             float diagonal = state.joint_armature[link];
             if (spherical) {
-                for (uint32_t i = 0u; i < 6u; ++i) force[i] = composite[link].I[i * 6u + column];
+                for (uint32_t i = 0u; i < 6u; ++i) force[i] = composite[local].I[i * 6u + column];
                 for (uint32_t r = 0u; r < 3u; ++r)
                     if (r != column && dof_link + r < max_dof)
                         M[static_cast<size_t>(dof_i) * max_dof + dof_link + r] = force[r];
                 diagonal += force[column];
             } else {
-                Mat66MulVec6Local(composite[link].I, state.joint_motion_subspace[link].s, force);
+                Mat66MulVec6Local(composite[local].I, state.joint_motion_subspace[link].s, force);
                 diagonal = Dot6Local(state.joint_motion_subspace[link].s, force);
                 diagonal += state.joint_armature[link];
             }
@@ -215,7 +285,7 @@ __device__ inline void ComputeArticulationMass(ArticulationDeviceState state,
                     break;
                 }
                 float pushed[6];
-                TransformForceTransposeLocal(state.link_xup[walk], force, pushed);
+                TransformForceTransposeLocal(transforms[walk - offset], force, pushed);
                 for (uint32_t i = 0u; i < 6u; ++i) {
                     force[i] = pushed[i];
                 }
@@ -262,6 +332,54 @@ inline size_t MassWorkBytes(uint32_t max_dof, uint32_t vectors, uint32_t words) 
 
 // Threads of a block that factors one articulation's mass.
 constexpr uint32_t kMassWarps = 4u, kMassThreads = kMassWarps * 32u;
+
+// Each lane owns one lower-triangular row. Pivots and right-hand sides follow serial operation order.
+template <uint32_t Width>
+__device__ inline void WarpMassSolve(const float* mass, float* factor, float* work, float* rhs,
+                                     uint32_t n, uint32_t stride, bool reuse) {
+    const uint32_t lane = threadIdx.x % 32u, ld = MassWorkStride(n);
+    float row[Width];
+#pragma unroll
+    for (uint32_t j = 0u; j < Width; ++j)
+        row[j] = lane < n && j <= lane ? (reuse ? factor : mass)[lane * stride + j] : 0.0f;
+    float value = lane < n ? rhs[lane] : 0.0f;
+    float diagonal = 1.0f;
+#pragma unroll
+    for (uint32_t k = 0u; k < Width; ++k) {
+        if (k >= n) break;
+        const float d = __shfl_sync(~0u, row[k], k);
+        const float pivot = reuse ? d : fmaxf(d, 1.0e-6f);
+        const float l = reuse ? row[k] : row[k] / pivot;
+        if (lane == k) diagonal = pivot;
+        if (lane >= k && lane < n) work[lane * ld + k] = lane == k ? pivot : l;
+        const float solved = __shfl_sync(~0u, value, k);
+        if (lane > k) value -= l * solved;
+        if (!reuse) {
+#pragma unroll
+            for (uint32_t j = k + 1u; j < Width; ++j) {
+                const float r = __shfl_sync(~0u, l, j);
+                row[j] -= l * r * pivot;
+            }
+        }
+    }
+    if (lane < n) rhs[lane] = value / diagonal;
+    __syncwarp();
+    if (!reuse) {
+        for (uint32_t i = 0u; i < stride; ++i)
+            if (lane <= i) factor[i * stride + lane] =
+                i < n ? work[i * ld + lane] : (i == lane ? 1.0e-6f : 0.0f);
+    }
+    if (lane == 0u) {
+        for (uint32_t end = n; end > 0u; --end) {
+            const uint32_t i = end - 1u;
+            float sum = rhs[i];
+#pragma unroll 8
+            for (uint32_t j = i + 1u; j < n; ++j) sum -= work[j * ld + i] * rhs[j];
+            rhs[i] = sum;
+        }
+    }
+    __syncwarp();
+}
 
 // A = L D L^T, with unit diagonal L and D on the diagonal, factored into the shared block `work` by kMassThreads
 // threads. Entry (i, j) stays in lane i % 32 of warp j % kMassWarps and takes the earlier pivots' updates in

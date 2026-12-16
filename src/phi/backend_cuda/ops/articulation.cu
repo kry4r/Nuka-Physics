@@ -25,7 +25,12 @@ namespace {
 
 using namespace ::nuka::phi::nkops;
 
-constexpr uint32_t kAbaBlockSize = 32u;
+constexpr uint32_t kAbaBlockSize = 128u;
+constexpr uint32_t kTreesPerBlock = kAbaBlockSize / 32u;
+
+dim3 TreeBlocks(uint32_t count) {
+    return dim3((count + kTreesPerBlock - 1u) / kTreesPerBlock);
+}
 constexpr uint32_t kInvalidLink = ~0u;
 constexpr float kMinDiagonal = 1.0e-6f;
 
@@ -306,33 +311,36 @@ __device__ void JointVelocity(const ArticulationDeviceState& state, uint32_t lin
 }
 
 // Joint transforms and bias forces are per link; only the velocity sweep runs root to leaf.
+template <bool Packed = false>
 __device__ void PrepareArticulationKinematics(ArticulationDeviceState state,
-    const nk::Spatial6* __restrict__ link_wrench, uint32_t apply_link_wrench, ArticulationTreeView tree) {
-    const uint32_t articulation = blockIdx.x;
+    const nk::Spatial6* __restrict__ link_wrench, uint32_t apply_link_wrench, ArticulationTreeView tree,
+    LinkSpatialTransform* transforms) {
+    using Group = TreeGroup<Packed>;
+    const uint32_t articulation = Group::Index();
     if (articulation >= state.articulation_count) {
         return;
     }
 
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
-    for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+    for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         if (state.parent_link[link] == kInvalidLink &&
             state.joint_type[link] == ArticulationJointType::FloatingBase) {
-            state.link_xup[link] = MakeMotionTransform(Mat3Identity(), MakeVec3(0.0f, 0.0f, 0.0f));
+            transforms[local] = MakeMotionTransform(Mat3Identity(), MakeVec3(0.0f, 0.0f, 0.0f));
             Zero6(state.joint_motion_subspace[link].s);
             float velocity_bias[6];
             Zero6(velocity_bias);
             ArrayToSpatial(velocity_bias, &state.link_velocity_bias[link]);
             continue;
         }
-        state.link_xup[link] = JointTransform(state, link);
+        transforms[local] = JointTransform(state, link);
         MotionSubspaceForJoint(state.joint_type[link], state.joint_axis[link],
                                state.joint_motion_subspace[link].s);
     }
-    __syncthreads();
+    Group::Sync();
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
-        for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+        for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != depth) continue;
             const uint32_t parent = state.parent_link[link];
@@ -345,7 +353,7 @@ __device__ void PrepareArticulationKinematics(ArticulationDeviceState state,
             }
 
             float transformed_parent[6];
-            TransformMotion(state.link_xup[link], v_parent, transformed_parent);
+            TransformMotion(transforms[local], v_parent, transformed_parent);
             float joint_velocity[6];
             JointVelocity(state, link, state.joint_motion_subspace[link].s, joint_velocity);
 
@@ -359,9 +367,9 @@ __device__ void PrepareArticulationKinematics(ArticulationDeviceState state,
             MotionCross(velocity, joint_velocity, velocity_bias);
             ArrayToSpatial(velocity_bias, &state.link_velocity_bias[link]);
         }
-        __syncthreads();
+        Group::Sync();
     }
-    for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+    for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         float velocity[6];
         SpatialToArray(state.link_velocity[link], velocity);
@@ -372,7 +380,7 @@ __device__ void PrepareArticulationKinematics(ArticulationDeviceState state,
         if (apply_link_wrench != 0u) SubtractLinkWrench(state, link, link_wrench, bias_force);
         ArrayToForce(bias_force, &state.link_bias_force[link]);
     }
-    __syncthreads();
+    Group::Sync();
 }
 
 __device__ void LinkGravityCompensation(const ArticulationDeviceState& state, const DataView& data,
@@ -392,19 +400,30 @@ __device__ void LinkGravityCompensation(const ArticulationDeviceState& state, co
 
 __global__ void ProjectGravityCompensationKernel(ArticulationDeviceState state, ModelView model,
     DataView data, ArticulationTreeView tree, ApplyDrivesParams p) {
-    const uint32_t articulation = blockIdx.x;
+    using Group = TreeGroup<true>;
+    const uint32_t articulation = Group::Index();
+    if (articulation >= state.articulation_count) return;
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
-    PrepareArticulationKinematics(state, data.link_wrench, 0u, tree);
-    for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+    bool projects = false;
+    for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
+        data.joint_gravity_force[link] = 0.0f;
+        projects |= JointDofCountDevice(state.joint_type[link]) == 1u &&
+                    model.joint_actuator_gravity_compensation[link] != 0u;
+    }
+    if (!__any_sync(~0u, projects)) return;
+    for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
+        const uint32_t link = offset + local;
+        state.link_xup[link] = JointTransform(state, link);
+        MotionSubspaceForJoint(state.joint_type[link], state.joint_axis[link],
+                               state.joint_motion_subspace[link].s);
         LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env,
             {p.gravity[0], p.gravity[1], p.gravity[2]}, state.link_bias_force[link].p);
-        data.joint_gravity_force[link] = 0.0f;
     }
-    __syncthreads();
+    Group::Sync();
     for (uint32_t remaining = tree.max_depth[articulation] + 1u; remaining > 0u; --remaining) {
-        for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+        for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != remaining - 1u) continue;
             for (uint32_t i = tree.child_range[2u * link]; i < tree.child_range[2u * link + 1u]; ++i) {
@@ -418,7 +437,7 @@ __global__ void ProjectGravityCompensationKernel(ArticulationDeviceState state, 
                 data.joint_gravity_force[link] =
                     Dot6(state.joint_motion_subspace[link].s, state.link_bias_force[link].p);
         }
-        __syncthreads();
+        Group::Sync();
     }
 }
 
@@ -449,9 +468,10 @@ __global__ void ArticulationReferenceWeightsKernel(ArticulationDeviceState state
     float* const solution = workspace.Values(CrbaVector::QdotWork);
     float* const factor = data.m_factor + size_t{articulation} * p.max_dof * p.max_dof;
     float* const diagonal = model.dof_invweight0 + size_t{articulation} * p.max_dof;
-    PrepareArticulationKinematics(state, data.link_wrench, 0u, tree);
+    PrepareArticulationKinematics(state, data.link_wrench, 0u, tree, state.link_xup + offset);
     ComputeArticulationMass(state, p.max_dof,
-        reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia), data.m, nullptr, 0.0f, tree, link_dof);
+        reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia) + offset, state.link_xup + offset,
+        data.m, nullptr, 0.0f, tree, link_dof);
     __syncthreads();
     FactorMass(data.m + size_t{articulation} * p.max_dof * p.max_dof, nullptr, work, factor, dof, p.max_dof);
     if (threadIdx.x == 0u) {
@@ -502,35 +522,46 @@ __global__ void ArticulationReferenceWeightsKernel(ArticulationDeviceState state
 
 // One articulation owns the kinematics, bias, mass factor and unconstrained velocity update; the factor, the
 // solve vectors and the DOF maps live in shared memory.
+template <uint32_t Width, bool StageLinks = false>
 __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataView data,
     ArticulationTreeView tree, ArticulationDynamicsParams p) {
     extern __shared__ float shared[];
-    const uint32_t articulation = blockIdx.x;
-    const uint32_t lane = threadIdx.x;
+    constexpr bool Packed = Width <= 32u;
+    using Group = TreeGroup<Packed>;
+    const uint32_t articulation = Group::Index();
+    if (articulation >= state.articulation_count) return;
+    const uint32_t lane = Group::Lane();
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
     const uint32_t stride = p.max_dof;
-    float* const work = shared;
+    const uint32_t words = stride * (MassWorkStride(stride) + 4u) + p.max_links +
+        (StageLinks ? p.max_links * (sizeof(LinkSpatialTransform) + sizeof(LinkSpatialInertia)) / sizeof(float) : 0u);
+    float* const work = shared + (Packed ? threadIdx.x / 32u * words : 0u);
     float* const velocity = work + size_t{stride} * MassWorkStride(stride);
     float* const acceleration = velocity + stride;
     uint32_t* const dof_link = reinterpret_cast<uint32_t*>(acceleration + stride);
     uint32_t* const dof_component = dof_link + stride;
     uint32_t* const link_dof = dof_component + stride;
-    const uint32_t dof = BuildDofMaps(state, articulation, stride, dof_link, dof_component, link_dof,
+    const uint32_t dof = BuildDofMaps<Packed>(state, articulation, stride, dof_link, dof_component, link_dof,
                                       data.env_status);
     if (dof == kInvalidLink) return;
     float* const bias = data.articulation_bias + size_t{articulation} * stride;
     float* const factor = data.m_factor + size_t{articulation} * stride * stride;
     const math::Vec3 gravity{p.gravity[0], p.gravity[1], p.gravity[2]};
-    PrepareArticulationKinematics(state, data.link_wrench, p.apply_link_wrench, tree);
+    // Transforms and composite inertias have no consumers outside the tree solve.
+    auto* transforms = StageLinks ? reinterpret_cast<LinkSpatialTransform*>(link_dof + p.max_links) :
+                                  state.link_xup + offset;
+    auto* composite = StageLinks ? reinterpret_cast<LinkSpatialInertia*>(transforms + p.max_links) :
+        reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia) + offset;
+    PrepareArticulationKinematics<Packed>(state, data.link_wrench, p.apply_link_wrench, tree, transforms);
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
-        for (uint32_t local = lane; local < count; local += blockDim.x) {
+        for (uint32_t local = lane; local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != depth) continue;
             float a[6];
             const uint32_t parent = state.parent_link[link];
             if (parent != kInvalidLink) {
-                TransformMotion(state.link_xup[link], state.link_acceleration[offset + parent].a, a);
+                TransformMotion(transforms[local], state.link_acceleration[offset + parent].a, a);
             } else if (state.joint_type[link] == ArticulationJointType::FloatingBase) {
                 const auto g = RotateByQuatInverse(state.base_pose[articulation].rotation, gravity);
                 Zero6(a);
@@ -538,14 +569,14 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
             } else {
                 float world[6];
                 GravityAcceleration(gravity, world);
-                TransformMotion(state.link_xup[link], world, a);
+                TransformMotion(transforms[local], world, a);
             }
             Add6InPlace(a, state.link_velocity_bias[link].v);
             ArrayToAccel(a, &state.link_acceleration[link]);
         }
-        __syncthreads();
+        Group::Sync();
     }
-    for (uint32_t local = lane; local < count; local += blockDim.x) {
+    for (uint32_t local = lane; local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         float force[6];
         Mat66MulVec6(state.link_inertia[link].I, state.link_acceleration[link].a, force);
@@ -553,21 +584,21 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
         LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env, gravity, force);
         for (uint32_t c = 0u; c < 6u; ++c) state.link_bias_force[link].p[c] -= force[c];
     }
-    __syncthreads();
+    Group::Sync();
     for (uint32_t remaining = tree.max_depth[articulation] + 1u; remaining > 0u; --remaining) {
-        for (uint32_t local = lane; local < count; local += blockDim.x) {
+        for (uint32_t local = lane; local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != remaining - 1u) continue;
             for (uint32_t i = tree.child_range[2u * link]; i < tree.child_range[2u * link + 1u]; ++i) {
                 const uint32_t child = tree.children[i];
                 float force[6];
-                TransformForceTranspose(state.link_xup[child], state.link_bias_force[child].p, force);
+                TransformForceTranspose(transforms[child - offset], state.link_bias_force[child].p, force);
                 Add6InPlace(state.link_bias_force[link].p, force);
             }
         }
-        __syncthreads();
+        Group::Sync();
     }
-    for (uint32_t d = lane; d < stride; d += blockDim.x) {
+    for (uint32_t d = lane; d < stride; d += Group::Width()) {
         if (d >= dof) { bias[d] = 0.0f; continue; }
         const uint32_t link = dof_link[d], component = dof_component[d];
         const bool scalar = component == kInvalidLink;
@@ -583,24 +614,28 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
             state.joint_stiffness[link] * (state.q[link] - state.joint_spring_reference[link]) : 0.0f;
         acceleration[d] = (scalar ? state.tau[link] : 0.0f) - bias[d] - damping * velocity[d] - spring;
     }
-    __syncthreads();
+    Group::Sync();
     if (p.reuse_mass == 0u) {
-        ComputeArticulationMass(state, stride,
-            reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia), data.m,
+        ComputeArticulationMass<Packed>(state, stride,
+            composite, transforms, data.m,
             p.fold_drive_damping != 0u ? data.drive_dissipation : nullptr, p.dt, tree, link_dof);
-        __syncthreads();
-        FactorMass(data.m + size_t{articulation} * stride * stride, nullptr, work, factor, dof, stride);
-    } else {
-        LoadMassFactor(factor, work, dof, stride);
+        Group::Sync();
     }
-    SolveMassBlock(work, acceleration, dof);
-    for (uint32_t local = lane; local < count; local += blockDim.x) {
+    const float* mass = data.m + size_t{articulation} * stride * stride;
+    if constexpr (Packed) {
+        WarpMassSolve<Width>(mass, factor, work, acceleration, dof, stride, p.reuse_mass != 0u);
+    } else {
+        if (p.reuse_mass == 0u) FactorMass(mass, nullptr, work, factor, dof, stride);
+        else LoadMassFactor(factor, work, dof, stride);
+        SolveMassBlock(work, acceleration, dof);
+    }
+    for (uint32_t local = lane; local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         state.qddot[link] = 0.0f;
         if (p.integrate_velocity != 0u) data.link_wrench[link] = {};
     }
-    __syncthreads();
-    for (uint32_t d = lane; d < dof; d += blockDim.x) {
+    Group::Sync();
+    for (uint32_t d = lane; d < dof; d += Group::Width()) {
         const uint32_t link = dof_link[d], component = dof_component[d];
         if (component == kInvalidLink) {
             state.qddot[link] = acceleration[d];
@@ -613,9 +648,9 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
             DofVelocity(state, link, component) = velocity[d] + p.dt * (acceleration[d] + transport);
         }
     }
-    __syncthreads();
+    Group::Sync();
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
-        for (uint32_t local = lane; local < count; local += blockDim.x) {
+        for (uint32_t local = lane; local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != depth) continue;
             float a[6];
@@ -626,11 +661,11 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
                 a[3] -= g.x; a[4] -= g.y; a[5] -= g.z;
             } else {
                 if (parent != kInvalidLink) {
-                    TransformMotion(state.link_xup[link], state.link_acceleration[offset + parent].a, a);
+                    TransformMotion(transforms[local], state.link_acceleration[offset + parent].a, a);
                 } else {
                     float world[6];
                     GravityAcceleration(gravity, world);
-                    TransformMotion(state.link_xup[link], world, a);
+                    TransformMotion(transforms[local], world, a);
                 }
                 for (uint32_t c = 0u; c < 6u; ++c)
                     a[c] += state.link_velocity_bias[link].v[c] +
@@ -640,25 +675,26 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
             }
             ArrayToAccel(a, &state.link_acceleration[link]);
         }
-        __syncthreads();
+        Group::Sync();
     }
 }
 
 __global__ void FkLinkVelocitiesKernel(ArticulationDeviceState state, ArticulationTreeView tree) {
-    const uint32_t articulation = blockIdx.x;
+    using Group = TreeGroup<true>;
+    const uint32_t articulation = Group::Index();
     if (articulation >= state.articulation_count) return;
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
     // A thread's first link keeps its joint transform and motion subspace through the sweep.
     LinkSpatialTransform own_transform{};
     float own_subspace[6] = {};
-    if (threadIdx.x < count) {
-        own_transform = JointTransform(state, offset + threadIdx.x);
-        MotionSubspaceForJoint(state.joint_type[offset + threadIdx.x], state.joint_axis[offset + threadIdx.x],
+    if (Group::Lane() < count) {
+        own_transform = JointTransform(state, offset + Group::Lane());
+        MotionSubspaceForJoint(state.joint_type[offset + Group::Lane()], state.joint_axis[offset + Group::Lane()],
                                own_subspace);
     }
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
-        for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+        for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != depth) continue;
             const uint32_t parent = state.parent_link[link];
@@ -669,7 +705,7 @@ __global__ void FkLinkVelocitiesKernel(ArticulationDeviceState state, Articulati
             LinkSpatialTransform transform = own_transform;
             float subspace[6];
             for (uint32_t component = 0u; component < 6u; ++component) subspace[component] = own_subspace[component];
-            if (local != threadIdx.x) {
+            if (local != Group::Lane()) {
                 transform = JointTransform(state, link);
                 MotionSubspaceForJoint(state.joint_type[link], state.joint_axis[link], subspace);
             }
@@ -684,7 +720,7 @@ __global__ void FkLinkVelocitiesKernel(ArticulationDeviceState state, Articulati
             }
             ArrayToSpatial(velocity, &state.link_velocity[link]);
         }
-        __syncthreads();
+        Group::Sync();
     }
 }
 
@@ -1561,11 +1597,15 @@ __global__ void ApplyDynamicsDriveKernel(ArticulationDeviceState state,
 __global__ void UpdateWorldLinkPosesKernel(ArticulationDeviceState state,
                                            math::Transform* out_world_pose,
                                            const uint32_t* env_ids,
-                                           uint32_t articulations_per_env, ArticulationTreeView tree) {
+                                           uint32_t articulations_per_env, ArticulationTreeView tree,
+                                           uint32_t work_count) {
+    using Group = TreeGroup<true>;
+    const uint32_t index = Group::Index();
+    if (index >= work_count) return;
     const uint32_t articulation = env_ids
-        ? env_ids[blockIdx.x / articulations_per_env] * articulations_per_env +
-              blockIdx.x % articulations_per_env
-        : blockIdx.x;
+        ? env_ids[index / articulations_per_env] * articulations_per_env +
+              index % articulations_per_env
+        : index;
     if (articulation >= state.articulation_count) {
         return;
     }
@@ -1573,12 +1613,12 @@ __global__ void UpdateWorldLinkPosesKernel(ArticulationDeviceState state,
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
     // A thread's first link keeps its joint frame through the sweep.
-    const math::Transform own = threadIdx.x < count ? RelativeTransform(state, offset + threadIdx.x) : math::Transform{};
+    const math::Transform own = Group::Lane() < count ? RelativeTransform(state, offset + Group::Lane()) : math::Transform{};
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
-        for (uint32_t local = threadIdx.x; local < count; local += blockDim.x) {
+        for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
             if (tree.depth[link] != depth) continue;
-            const math::Transform relative = local == threadIdx.x ? own : RelativeTransform(state, link);
+            const math::Transform relative = local == Group::Lane() ? own : RelativeTransform(state, link);
             const uint32_t parent_local = state.parent_link[link];
             if (parent_local == kInvalidLink) {
                 if (state.joint_type[link] == ArticulationJointType::FloatingBase) {
@@ -1591,7 +1631,7 @@ __global__ void UpdateWorldLinkPosesKernel(ArticulationDeviceState state,
                     ComposeTransform(out_world_pose[offset + parent_local], relative);
             }
         }
-        __syncthreads();
+        Group::Sync();
     }
 }
 
@@ -1610,7 +1650,7 @@ Status OpApplyDrives(const ModelView& model, const DataView& data,
     if (p->links_per_env == 0u) return Status::InvalidArgument;
     const auto state = MakeArticulationDeviceState(model, data, p->total_link_count, p->articulation_count);
     if (p->articulation_count != 0u)
-        LaunchCuda(ProjectGravityCompensationKernel, dim3(p->articulation_count), dim3(kAbaBlockSize),
+        LaunchCuda(ProjectGravityCompensationKernel, TreeBlocks(p->articulation_count), dim3(kAbaBlockSize),
             0u, stream, state, model, data, MakeArticulationTreeView(model), *p);
     const uint32_t blocks = (p->total_link_count + kAbaBlockSize - 1u) / kAbaBlockSize;
     LaunchCuda(ApplyAffineDriveKernel, dim3(blocks), dim3(kAbaBlockSize), 0u, stream,
@@ -1668,13 +1708,25 @@ Status OpReadoutDrives(const ModelView& model, const DataView& data,
 
 Status OpArticulationDynamics(const ModelView& model, const DataView& data,
     const void* params, cudaStream_t stream) {
-    const auto* p = static_cast<const ArticulationDynamicsParams*>(params);
-    if (p == nullptr) return Status::Failed;
-    if (p->articulation_count == 0u || p->total_link_count == 0u) return Status::Ok;
-    const auto state = MakeArticulationDeviceState(model, data, p->total_link_count, p->articulation_count);
-    LaunchCuda(ArticulationDynamicsKernel, dim3(p->articulation_count), dim3(kMassThreads),
-        MassWorkBytes(p->max_dof, 2u, 2u * p->max_dof + p->max_links), stream, state, data,
-        MakeArticulationTreeView(model), *p);
+    if (!params) return Status::Failed;
+    auto p = *static_cast<const ArticulationDynamicsParams*>(params);
+    // Direct dispatch may omit the largest-tree bound supplied by a planned world.
+    if (p.max_links == 0u) p.max_links = p.links_per_env ? p.links_per_env : p.total_link_count;
+    if (p.articulation_count == 0u || p.total_link_count == 0u) return Status::Ok;
+    const auto state = MakeArticulationDeviceState(model, data, p.total_link_count, p.articulation_count);
+    const size_t bytes = MassWorkBytes(p.max_dof, 2u, 2u * p.max_dof + p.max_links);
+    constexpr size_t group_budget = 48u * 1024u / kTreesPerBlock;
+    const size_t staged = bytes + p.max_links * (sizeof(LinkSpatialTransform) + sizeof(LinkSpatialInertia));
+    const bool packed = p.max_dof <= 32u && bytes <= group_budget;
+    const bool stage_links = packed && staged <= group_budget;
+    auto kernel = ArticulationDynamicsKernel<64u>;
+    if (packed && p.max_dof <= 16u)
+        kernel = stage_links ? ArticulationDynamicsKernel<16u, true> : ArticulationDynamicsKernel<16u>;
+    else if (packed)
+        kernel = stage_links ? ArticulationDynamicsKernel<32u, true> : ArticulationDynamicsKernel<32u>;
+    LaunchCuda(kernel, packed ? TreeBlocks(p.articulation_count) : dim3(p.articulation_count),
+        dim3(kMassThreads), packed ? (stage_links ? staged : bytes) * kTreesPerBlock : bytes, stream, state, data,
+        MakeArticulationTreeView(model), p);
     return LaunchOk(stream);
 }
 
@@ -1749,8 +1801,8 @@ Status OpFkWorldPoses(const ModelView& model, const DataView& data,
     const uint32_t count = p->selected_env_count > 0u
         ? p->selected_env_count * p->articulations_per_env : p->articulation_count;
     const uint32_t* env_ids = p->selected_env_count > 0u ? data.reset_env_ids : nullptr;
-    LaunchCuda(UpdateWorldLinkPosesKernel, dim3(count), dim3(kMassThreads),
-               0u, stream, state, data.link_pose, env_ids, p->articulations_per_env, MakeArticulationTreeView(model));
+    LaunchCuda(UpdateWorldLinkPosesKernel, TreeBlocks(count), dim3(kMassThreads),
+               0u, stream, state, data.link_pose, env_ids, p->articulations_per_env, MakeArticulationTreeView(model), count);
     return LaunchOk(stream);
 }
 
@@ -1764,7 +1816,7 @@ Status OpFkLinkVelocities(const ModelView& model, const DataView& data,
         !data.q || !model.joint_axis || !model.link_local_pose || !model.parent_offset)
         return Status::InvalidArgument;
     const auto state = MakeArticulationDeviceState(model, data, p->total_link_count, p->articulation_count);
-    LaunchCuda(FkLinkVelocitiesKernel, dim3(p->articulation_count), dim3(kMassThreads),
+    LaunchCuda(FkLinkVelocitiesKernel, TreeBlocks(p->articulation_count), dim3(kMassThreads),
                0u, stream, state, MakeArticulationTreeView(model));
     return LaunchOk(stream);
 }
