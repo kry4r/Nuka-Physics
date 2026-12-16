@@ -88,7 +88,7 @@ NUKA_AUGMENTED_HD inline double EllipticPotential(double p, double q1, double q2
 }
 
 // Both cone potentials and their difference use double precision during line search.
-NUKA_AUGMENTED_HD inline float EllipticPotentialChange(
+NUKA_AUGMENTED_HD inline double EllipticPotentialChange(
     math::Vec3 dual, float cap, math::Vec3 residual, math::Vec3 drop, math::Vec3 compliance, float mu_first) {
     const auto response = ComputeEllipticResponse(cap, compliance);
     const math::Vec3 k = response.residual_scale, s = response.dual_scale;
@@ -97,8 +97,8 @@ NUKA_AUGMENTED_HD inline float EllipticPotentialChange(
     const double q1 = (double(s.y) * dual.y + double(k.y) * residual.y) / ry;
     const double q2 = (double(s.z) * dual.z + double(k.z) * residual.z) / rz;
     const double m = double(mu_first) * rx / ry;
-    return float(EllipticPotential(p - rx * drop.x, q1 - ry * drop.y,
-                                  q2 - rz * drop.z, m, 1.0) - EllipticPotential(p, q1, q2, m, 1.0));
+    return EllipticPotential(p - rx * drop.x, q1 - ry * drop.y,
+                             q2 - rz * drop.z, m, 1.0) - EllipticPotential(p, q1, q2, m, 1.0);
 }
 
 NUKA_AUGMENTED_HD inline math::Vec3 EllipticMultiplierStep(
@@ -362,37 +362,39 @@ NUKA_AUGMENTED_HD inline TangentTerm EvaluateTangentImpulse(
              0.0f, 0.0f, -curvature_scale * mu_y * mu_z * direction_y * direction_z}, 0.0};
 }
 
-// Change of EvaluateTangent's potential when the tangent residuals drop by `drop`: (1/rho) times
-// the integral of min(t, radius) between the two cone arguments' norms.
-NUKA_AUGMENTED_HD inline float TangentPotentialChange(
+// Integrate the radial clamp across a trial step, including crossings of the yield surface.
+template<uint32_t N>
+NUKA_AUGMENTED_HD inline double BallPotentialChange(const double (&argument)[N], const double (&drop)[N],
+                                                   double k, double radius) {
+    if (k <= 0 || radius == 0) return 0;
+    double start = 0, end = 0, stick = 0;
+    for (uint32_t i = 0; i < N; ++i) {
+        const double after = argument[i] - k * drop[i];
+        start += argument[i] * argument[i];
+        end += after * after;
+        stick -= drop[i] * (argument[i] - 0.5 * k * drop[i]);
+    }
+    if (!(start <= DBL_MAX && end <= DBL_MAX && radius >= 0)) return NAN;
+    if (radius == DBL_MAX) return stick;
+    const double before = sqrt(start), after = sqrt(end);
+    if (before <= radius && after <= radius) return stick;
+    if (before >= radius && after >= radius) return stick * (2 * radius / (before + after));
+    const double excess = fmax(before, after) - radius;
+    const double slip = 0.5 * excess * excess / k;
+    return after > before ? stick - slip : stick + slip;
+}
+
+NUKA_AUGMENTED_HD inline double TangentPotentialChange(
     math::Vec3 dual, float rho, math::Vec3 residual, math::Vec3 drop, float normal_impulse,
     float mu_first, float mu_second) {
-    if (rho <= 0.0f) return 0.0f;
-    const float scale = fmaxf(mu_first, mu_second);
-    const float mu_y = mu_first <= 0.0f ? 0.0f : mu_first / scale;
-    const float mu_z = mu_second <= 0.0f ? 0.0f : mu_second / scale;
-    const float q_y = mu_y == 0.0f ? 0.0f : ConeArgument(dual.y, rho, mu_y, residual.y);
-    const float q_z = mu_z == 0.0f ? 0.0f : ConeArgument(dual.z, rho, mu_z, residual.z);
-    const float slide_y = mu_y == 0.0f ? 0.0f : mu_y * drop.y;
-    const float slide_z = mu_z == 0.0f ? 0.0f : mu_z * drop.z;
-    const float step_y = -rho * slide_y, step_z = -rho * slide_z;
-    const float radius = (normal_impulse < 0.0f ? 0.0f : normal_impulse) * fmaxf(scale, 0.0f);
-    if (!(fabsf(q_y) <= FLT_MAX && fabsf(q_z) <= FLT_MAX && fabsf(step_y) <= FLT_MAX &&
-          fabsf(step_z) <= FLT_MAX) || radius != radius || rho != rho) return NAN;
-    if (radius == 0.0f) return 0.0f;
-    const float before = hypotf(q_y, q_z);
-    const float after = hypotf(q_y + step_y, q_z + step_z);
-    const float stick = -(slide_y * fmaf(0.5f, step_y, q_y) + slide_z * fmaf(0.5f, step_z, q_z));
-    if (before <= radius && after <= radius) return stick;
-    if (before >= radius && after >= radius) {
-        const float sum = before + after;
-        if (!(sum > 0.0f)) return 0.0f;
-        return -radius * (slide_y * fmaf(2.0f, q_y, step_y) + slide_z * fmaf(2.0f, q_z, step_z)) / sum;
-    }
-    // Crossing the radius: the stick quadratic less the slip side's (norm - radius)^2 / (2 rho).
-    const float over = fmaxf(before, after) - radius;
-    const float slip = 0.5f * over * over / rho;
-    return after > before ? stick - slip : stick + slip;
+    if (rho <= 0 || normal_impulse <= 0) return 0;
+    const double scale = fmaxf(mu_first, mu_second);
+    if (scale <= 0) return 0;
+    const double y = fmaxf(0, mu_first) / scale, z = fmaxf(0, mu_second) / scale;
+    const double q[2] = {y ? dual.y / y + double(rho) * y * residual.y : 0,
+                         z ? dual.z / z + double(rho) * z * residual.z : 0};
+    const double change[2] = {y * drop.y, z * drop.z};
+    return BallPotentialChange(q, change, rho, normal_impulse * scale);
 }
 
 template <uint32_t N>

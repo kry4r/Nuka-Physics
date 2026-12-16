@@ -107,16 +107,19 @@ __device__ inline double Radius(const NkRow& row, float pressure) {
         ? fmax(double(row.mu) * pressure + row.friction_secondary, 0.0) : DBL_MAX;
 }
 
-__device__ inline aug::BallTerm<kDev> Deviator(const System& a, const Head& h, float pressure,
-                                              const float* drop = nullptr, float scale = 0) {
+__device__ inline double ShearPenalty(const Head& h, float compliance) {
+    return compliance > 0 && h.weight <= 128.0 * compliance ? 2.0 / compliance : h.penalty;
+}
+
+__device__ inline aug::BallTerm<kDev> Deviator(const System& a, const Head& h, float pressure) {
     double y[kDev], r[kDev];
     for (uint32_t i = 0; i < kDev; ++i) {
         y[i] = a.lambda[h.slot + 1 + i];
-        r[i] = double(h.residual[i + 1]) - (drop ? double(scale) * drop[i + 1] : 0);
+        r[i] = h.residual[i + 1];
     }
     const float compliance = a.rows[h.slot + 1].compliance_alpha;
     if (compliance == FLT_MAX) return {};
-    const double rho = compliance > 0 && h.weight <= 128.0 * compliance ? 2.0 / compliance : h.penalty;
+    const double rho = ShearPenalty(h, compliance);
     return aug::EvaluateBall(y, rho, r, double(compliance), Radius(a.rows[h.slot], pressure));
 }
 
@@ -161,13 +164,13 @@ static __device__ __noinline__ void Forward(const System& a, const Head& h, Vect
             for (uint32_t d = span.first; d < span.end; ++d) {
                 const auto& x = b.x[d];
                 const double u = v == Vector::State ? double(x.u) + x.tail : v == Vector::Search ? x.d : x.step;
-                const Vec3 j = a.Column(t.owner, h, x.root);
+                const Vec3 j = a.Column(t, h, x.root);
                 values[0] += double(j.x) * u;
                 values[1] += double(j.y) * u;
                 values[2] += double(j.z) * u;
             }
         } else {
-            const auto& x = a.s.points[a.PointId(t.owner)];
+            const auto& x = a.PointAt(a.PointId(t.owner));
             const Vec3 u = v == Vector::State ? x.u : v == Vector::Search ? x.d : x.step;
             values[0] += Dot(t.j[0], u);
             if (v == Vector::State) values[0] += Dot(t.j[0], x.tail);
@@ -200,7 +203,7 @@ __device__ inline void Mark(const System& a, const Head& h) {
     for (uint32_t t = h.first; t < h.end; ++t) a.s.live[a.s.terms[t].reverse] = flags;
 }
 
-static __device__ __noinline__ bool Evaluate(const System& a, Head& h) {
+static __device__ __noinline__ bool Evaluate(const System& a, Head& h, bool moved) {
     if (h.fixed) {
         Store3(h.impulse, {a.rows[h.slot].lower, 0, 0});
         Store3(h.residual, {});
@@ -208,7 +211,7 @@ static __device__ __noinline__ bool Evaluate(const System& a, Head& h) {
         Mark(a, h);
         return false;
     }
-    Forward(a, h, Vector::State, h.residual);
+    if (moved) Forward(a, h, Vector::State, h.residual);
     const auto y = Dual(a, h);
     const auto term = Response(ReadLaw(a, h), y, h.penalty, h.tangent_penalty, Load3(h.residual));
     const auto& c = term.curvature;
@@ -241,8 +244,17 @@ static __device__ __noinline__ double RowChange(const System& a, Head& h, float 
     if (h.fixed) return -double(scale) * h.impulse[0] * h.product[0];
     const Vec3 y = Dual(a, h);
     double value = Potential(ReadLaw(a, h), y, h.penalty, h.tangent_penalty, Load3(h.residual), Load3(h.product) * scale);
-    if (a.Axes(h) == kAxes)
-        value += Deviator(a, h, y.x, h.product, scale).potential - Deviator(a, h, y.x).potential;
+    if (a.Axes(h) == kAxes) {
+        const float r = a.rows[h.slot + 1].compliance_alpha;
+        if (r == FLT_MAX) return value;
+        const auto response = aug::ComputeScalarResponse(ShearPenalty(h, r), r);
+        double q[kDev], drop[kDev];
+        for (uint32_t i = 0; i < kDev; ++i) {
+            q[i] = response.dual_scale * a.lambda[h.slot + i + 1] + response.residual_scale * h.residual[i + 1];
+            drop[i] = double(scale) * h.product[i + 1];
+        }
+        value += aug::BallPotentialChange(q, drop, response.residual_scale, Radius(a.rows[h.slot], y.x));
+    }
     return value;
 }
 
@@ -260,7 +272,7 @@ static __device__ __noinline__ Vec3 CheckLaw(const System& a, const Head& h) {
         float velocity = 0;
         for (uint32_t i = h.first; i < h.end; ++i) {
             const auto& term = a.s.terms[i];
-            const auto& x = a.s.points[a.PointId(term.owner)];
+            const auto& x = a.PointAt(a.PointId(term.owner));
             if (x.mass) velocity = fmaxf(velocity, sqrtf(term.j[0].LengthSq()) / x.mass);
         }
         error.x = velocity * float(sqrt(stress) + error.x / fmaxf(h.weight + law.compliance.x, FLT_MIN));

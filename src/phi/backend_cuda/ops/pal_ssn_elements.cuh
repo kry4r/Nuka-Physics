@@ -36,11 +36,11 @@ static __device__ __noinline__ SymmetricMat3 Corner(const nk::VbdElement& e, con
 
 __device__ inline vbd::ElementGeometry Geometry(const System& a, uint32_t env, const nk::VbdElement& e) {
     vbd::ElementGeometry g{};
-    const Vec3 first = a.s.points[a.vertices.Particle(env, e.vertex[0])].u;
+    const Vec3 first = a.PointAt(a.vertices.Particle(env, e.vertex[0])).u;
     for (uint32_t j = 0; j < nk::VbdElementVertexCount(e.kind); ++j) {
         const auto particle = a.vertices.Particle(env, e.vertex[j]);
         g.start[j] = a.vertices.start[particle];
-        g.delta[j] = (a.s.points[particle].u - first) * a.p.dt;
+        g.delta[j] = (a.PointAt(particle).u - first) * a.p.dt;
     }
     return g;
 }
@@ -57,7 +57,7 @@ __device__ inline vbd::MembraneDifferential Differential(const System& a, uint32
                                                            const vbd::ElementGeometry& geometry) {
     Vec3 rate[3], tail[3];
     for (uint32_t j = 0; j < 3; ++j) {
-        const auto& x = a.s.points[a.vertices.Particle(env, e.vertex[j])];
+        const auto& x = a.PointAt(a.vertices.Particle(env, e.vertex[j]));
         rate[j] = x.u;
         tail[j] = x.tail;
     }
@@ -83,7 +83,7 @@ static __device__ __noinline__ void LinearizeElement(const System& a, uint32_t e
         Vec3 rates[4];
         for (uint32_t j = 0; j < count; ++j) {
             const auto v = e.vertex[j];
-            const auto& x = a.s.points[a.vertices.Particle(env, v)];
+            const auto& x = a.PointAt(a.vertices.Particle(env, v));
             rates[j] = VertexPhysicalVelocity(a.vertices, env, v, x.u);
         }
         vbd::ElementHessianAction(e, cache.damping, rates, damped);
@@ -115,7 +115,7 @@ static __device__ __noinline__ void ElementProduct(const System& a, uint32_t env
     auto& cache = a.s.elements[env * a.vertices.layout.elements + i];
     Vec3 p[4], out[4], damping[4]{};
     for (uint32_t j = 0; j < count; ++j) {
-        const auto& x = a.s.points[a.vertices.Particle(env, e.vertex[j])];
+        const auto& x = a.PointAt(a.vertices.Particle(env, e.vertex[j]));
         p[j] = true_residual ? x.step : x.d;
     }
     vbd::ElementHessianAction(e, cache.elastic, p, out);
@@ -133,7 +133,7 @@ static __device__ __noinline__ double ElementChange(const System& a, uint32_t en
     float t = e.damping > 0 ? ElementEffectiveStep(a.vertices, e, env) : a.p.dt;
     for (uint32_t j = 0; j < count; ++j) {
         const auto v = e.vertex[j];
-        const auto& x = a.s.points[a.vertices.Particle(env, v)];
+        const auto& x = a.PointAt(a.vertices.Particle(env, v));
         step[j] = x.step;
         move[j] = x.step * (a.p.dt * scale);
         if (e.damping > 0) rates[j] = VertexPhysicalVelocity(a.vertices, env, v, x.u) + move[j] * (0.5f / t);
@@ -171,7 +171,7 @@ __device__ inline SymmetricMat3 PointBlock(const Term& t, const Head& h, uint32_
 
 static __device__ __noinline__ void PointDiagonal(const System& a, uint32_t env, uint32_t id, bool base) {
     const auto& s = a.s;
-    auto& x = s.points[id];
+    auto& x = a.PointAt(id);
     SymmetricMat3 d{x.mass, x.mass, x.mass, 0, 0, 0};
     const auto vertex = a.Vertex(id);
     if (!a.position && vertex != ~0u) {
@@ -204,7 +204,7 @@ static __device__ __noinline__ void PointDiagonal(const System& a, uint32_t env,
 
 static __device__ __noinline__ Vec3 PointGather(const System& a, uint32_t env, uint32_t id, bool gradient, bool truth) {
     const auto& s = a.s;
-    const auto& x = s.points[id];
+    const auto& x = a.PointAt(id);
     Vec3 v = gradient ? x.free - x.u : truth ? x.step : x.d;
     double gx = double(v.x) * x.mass, gy = double(v.y) * x.mass, gz = double(v.z) * x.mass;
     if (gradient) {

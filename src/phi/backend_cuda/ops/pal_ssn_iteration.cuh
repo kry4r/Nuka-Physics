@@ -8,7 +8,8 @@ namespace {
 template<class Group>
 __device__ __noinline__ void Initialize(const System& a, const Group& g) {
     for (uint32_t i = g.rank; i < g.Elements(); i += g.size) LinearizeElement(a, g.env, i, true);
-    for (uint32_t w = g.Warp(); w < g.dense; w += g.Warps()) FactorWarp(a, g.env, g.dense_ids[w], true);
+    if (!a.position) for (uint32_t w = g.Warp(); w < g.dense; w += g.Warps())
+        FactorWarp(a, g.env, g.dense_ids[w], true);
     g.Sync();
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) PointDiagonal(a, g.env, g.point_ids[i], true);
     g.Sync();
@@ -21,7 +22,7 @@ __device__ __noinline__ float Gradient(const System& a, const Group& g) {
     float defect = 0;
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
         const uint32_t id = g.point_ids[i];
-        auto& x = a.s.points[id];
+        auto& x = a.PointAt(id);
         x.force = PointGather(a, g.env, id, true, false);
         const auto vertex = a.Vertex(id);
         const float ratio = !a.position && vertex != ~0u ?
@@ -47,7 +48,7 @@ __device__ __noinline__ double StartDirection(const System& a, const Group& g, b
     double sum = 0;
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
         const uint32_t id = g.point_ids[i];
-        auto& x = a.s.points[id];
+        auto& x = a.PointAt(id);
         PointDiagonal(a, g.env, id, false);
         x.r = x.force;
         x.step = {};
@@ -90,7 +91,7 @@ __device__ __noinline__ double Product(const System& a, const Group& g, bool tru
     double sum = 0;
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
         const uint32_t id = g.point_ids[i];
-        auto& x = a.s.points[id];
+        auto& x = a.PointAt(id);
         x.q = PointGather(a, g.env, id, false, truth);
         sum += Dot(x.d, x.q);
     }
@@ -110,7 +111,7 @@ template<class Group>
 __device__ __noinline__ double UpdateResidual(const System& a, const Group& g, float alpha, bool truth) {
     double sum = 0;
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
-        auto& x = a.s.points[g.point_ids[i]];
+        auto& x = a.PointAt(g.point_ids[i]);
         if (truth) x.r = x.force - x.q;
         else {
             x.step += x.d * alpha;
@@ -148,7 +149,7 @@ __device__ __noinline__ double Direction(const System& a, const Group& g, bool c
     for (uint32_t iter = 0; iter < 128; ++iter) {
         if (exact) {
             for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
-                auto& x = a.s.points[g.point_ids[i]];
+                auto& x = a.PointAt(g.point_ids[i]);
                 x.step = x.d;
             }
             for (uint32_t w = g.Warp(); w < g.dense; w += g.Warps()) {
@@ -169,7 +170,7 @@ __device__ __noinline__ double Direction(const System& a, const Group& g, bool c
         if (next <= tolerance) break;
         const float beta = refresh ? 0 : float(next / gamma);
         for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
-            auto& x = a.s.points[g.point_ids[i]];
+            auto& x = a.PointAt(g.point_ids[i]);
             x.d = x.z + x.d * beta;
         }
         for (uint32_t w = g.Warp(); w < g.dense; w += g.Warps()) {
@@ -184,7 +185,7 @@ __device__ __noinline__ double Direction(const System& a, const Group& g, bool c
     }
     double slope = 0;
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
-        const auto& x = a.s.points[g.point_ids[i]];
+        const auto& x = a.PointAt(g.point_ids[i]);
         slope += Dot(x.force, x.step);
     }
     for (uint32_t w = g.Warp(); w < g.dense; w += g.Warps()) {
@@ -208,7 +209,7 @@ __device__ __noinline__ double Energy(const System& a, const Group& g, float ste
     for (uint32_t i = g.rank; i < g.Elements(); i += g.size)
         value += ElementChange(a, g.env, i, step);
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
-        const auto& x = a.s.points[g.point_ids[i]];
+        const auto& x = a.PointAt(g.point_ids[i]);
         value += double(x.mass) * step * (Dot(x.step, x.u - x.free) + Dot(x.step, x.tail) + 0.5 * step * Dot(x.step, x.step));
     }
     for (uint32_t w = g.Warp(); w < g.dense; w += g.Warps()) {
@@ -238,7 +239,7 @@ __device__ __noinline__ bool Move(const System& a, const Group& g, double slope,
     bool moved = false;
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
         const uint32_t id = g.point_ids[i];
-        auto& x = a.s.points[id];
+        auto& x = a.PointAt(id);
         const Vec3 move = x.tail + x.step * step;
         const Vec3 next = x.u + move;
         x.tail = move - (next - x.u);
@@ -276,7 +277,7 @@ __device__ __noinline__ float ImpulseResolution(const System& a, const Group& g)
             const auto& h = a.s.heads[t.head];
             total += MaxAbs(PointTranspose(t, a.Axes(h), h.impulse));
         }
-        resolution = fmaxf(resolution, FLT_EPSILON * total / a.s.points[id].mass);
+        resolution = fmaxf(resolution, FLT_EPSILON * total / a.PointAt(id).mass);
     }
     return g.Max(resolution);
 }
@@ -316,7 +317,7 @@ __device__ __noinline__ Vec3 RefineMomentum(const System& a, const Group& g, boo
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
         const auto id = g.point_ids[i], v = a.Vertex(id);
         if (v != ~0u && a.vertices.offsets[v + 1] != a.vertices.offsets[v]) continue;
-        auto& x = a.s.points[id];
+        auto& x = a.PointAt(id);
         x.u += x.tail + x.force / x.mass;
         x.tail = {};
     }
@@ -347,7 +348,7 @@ __device__ __noinline__ void Iterate(const System& a, const Group& g) {
         for (;;) {
             bool changed = false;
             for (uint32_t i = g.rank; i < g.heads; i += g.size)
-                changed |= Evaluate(a, a.s.heads[g.head_ids[i]]);
+                changed |= Evaluate(a, a.s.heads[g.head_ids[i]], !outer || newton);
             if (linearize) for (uint32_t i = g.rank; i < g.Elements(); i += g.size)
                 LinearizeElement(a, g.env, i, false);
             linearize = false;
@@ -420,7 +421,7 @@ __device__ __noinline__ void Iterate(const System& a, const Group& g) {
             }
         }
         if (done) break;
-        target = fmaxf(threshold, 0.05f * largest);
+        target = fmaxf(threshold, 0.25f * largest);
     }
 }
 

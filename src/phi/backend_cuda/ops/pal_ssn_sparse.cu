@@ -64,11 +64,34 @@ __global__ void NewtonPCG(const __grid_constant__ System a, bool grid) {
                       a.s.point_ids + env * (a.PointCount() / a.p.env_count),
                       a.s.dense_ids + env * (a.DenseCount() / a.p.env_count),
                       a.s.head_ids + e.first, a.s.partial, shared};
+        if (a.cached_points) {
+            for (uint32_t j = threadIdx.x; j < a.cached_points; j += blockDim.x) {
+                const uint32_t id = env * a.cached_points + j;
+                const auto& input = a.s.points[id];
+                auto& x = a.PointAt(id);
+                x.mass = input.mass;
+                x.u = input.u;
+                x.free = input.free;
+                x.step = x.d = x.tail = {};
+            }
+            __syncthreads();
+        }
         Iterate(a, g);
         g.Sync();
+        for (uint32_t j = threadIdx.x; j < a.cached_points; j += blockDim.x) {
+            const uint32_t id = env * a.cached_points + j;
+            a.s.points[id].u = a.PointAt(id).u;
+        }
     }
 }
 }  // namespace
+
+bool Resident(const Params& p) {
+    const char* requested = std::getenv("NUKA_PAL_SCHEDULE");
+    return !p.total_particle_count && !p.total_grid_count && p.max_dof <= 32 &&
+           (p.total_body_count + p.articulation_count) / p.env_count <= 32 &&
+           (!requested || std::strcmp(requested, "cooperative") != 0);
+}
 
 Status Solve(const System& a, cudaStream_t stream) {
     const auto& p = a.p;
@@ -77,8 +100,6 @@ Status Solve(const System& a, cudaStream_t stream) {
     const char* requested = std::getenv("NUKA_PAL_SCHEDULE");
     const bool multi = requested && std::strcmp(requested, "cooperative") == 0;
     const bool single = requested && std::strcmp(requested, "resident") == 0;
-    if (!multi && !p.total_particle_count && !p.total_grid_count && p.max_dof <= 32)
-        return SolveResident(a, stream);
     uint32_t blocks = 0;
     if (ResidentGridSize(NewtonPCG, kThreads, 0, (work + kThreads - 1) / kThreads, &blocks) != cudaSuccess)
         return Status::Failed;
@@ -92,7 +113,11 @@ Status Solve(const System& a, cudaStream_t stream) {
         return LaunchCooperativeCuda(NewtonPCG, blocks, kThreads, 0, stream, a, true) == cudaSuccess
             ? Status::Ok : Status::Failed;
     }
-    LaunchCuda(NewtonPCG, p.env_count, kThreads, 0, stream, a, false);
+    auto local = a;
+    constexpr size_t shared_limit = 48 * 1024 - kThreads / 32 * (kMaxArticulationDof * sizeof(Vec3) + sizeof(double));
+    if (!a.position && p.vertex_blocks.vertices && !p.total_grid_count && particles * sizeof(Point) <= shared_limit)
+        local.cached_points = particles;
+    LaunchCuda(NewtonPCG, p.env_count, kThreads, local.cached_points * sizeof(Point), stream, local, false);
     return cudaGetLastError() == cudaSuccess ? Status::Ok : Status::Failed;
 }
 }  // namespace nuka::phi::pal

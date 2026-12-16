@@ -47,7 +47,7 @@ __device__ LocalTerm LoadLocalTerm(const DataView& data, const BlockScratch& s, 
         if (s.active_rows[mid] < slot) first = mid + 1;
         else end = mid;
     }
-    const auto& h = s.heads[first];
+    const auto& h = s.heads[s.head_ids[first]];
     const uint32_t d = row.group_normal_count;
     Vec3 r{row.compliance_alpha, 0, 0};
     if (h.axes == 3) {
@@ -427,10 +427,13 @@ Status OpBlockDescentSolve(const ModelView& model, const DataView& data,
              data.chain_jacobian, data.chain_jacobian_b, data.lambda,
              data.env_status, data.solver_residual, data.vbd_velocity_sweep_count,
              data.solver_sweep_trace, data.solver_work_trace, false};
-    for (uint32_t pass = 0; pass < (p->position_iterations ? 2 : 1); ++pass) {
+    const bool resident = Resident(*p);
+    for (uint32_t pass = 0; pass < (!resident && p->position_iterations ? 2 : 1); ++pass) {
         a.position = pass != 0;
         a.lambda = a.position ? data.row_pseudo_lambda : data.lambda;
-        if (Prepare(model, data, a, stream) != Status::Ok || Solve(a, stream) != Status::Ok ||
+        if (resident) {
+            if (SolveResident(model, data, a, stream) != Status::Ok) return Status::Failed;
+        } else if (Prepare(model, data, a, stream) != Status::Ok || Solve(a, stream) != Status::Ok ||
             Commit(model, data, a, stream) != Status::Ok) return Status::Failed;
         if (!a.position) {
             if (MeasureSolve(model, data, *p, s, stream) != Status::Ok) return Status::Failed;

@@ -39,7 +39,7 @@ struct Environment {
 constexpr uint32_t kForce = 1, kCurved = 2;
 struct Term {
     uint32_t owner, head, reverse;
-    struct Span { uint32_t first, end; float single; };
+    struct Span { uint32_t first, end; float single; uint32_t strip, stride; };
     union {
         Vec3 j[3]{};
         Span span;
@@ -72,9 +72,9 @@ struct Dense {
     uint32_t dimension;
     Coordinate* x;
     float* mass;
-    double* factor;
-    double* inertia;
-    bool reuse;
+    float* factor;
+    float* inertia;
+    bool reuse, wide_factor, wide_inertia;
 };
 
 struct Element {
@@ -99,8 +99,8 @@ struct BlockScratch {
     Dense* dense;
     Coordinate* coordinates;
     float* mass;
-    double* factor;
-    double* inertia;
+    float* factor;
+    float* inertia;
     Element* elements;
     double* partial;
     void* scan;
@@ -120,7 +120,13 @@ struct System {
     float* trace;
     uint32_t* work;
     bool position;
+    uint32_t cached_points = 0;
 
+    __device__ Point& PointAt(uint32_t id) const {
+        extern __shared__ __align__(8) unsigned char pal_points[];
+        if (cached_points) return reinterpret_cast<Point*>(pal_points)[id - blockIdx.x * cached_points];
+        return s.points[id];
+    }
     __device__ uint32_t DenseCount() const { return p.total_body_count + p.articulation_count; }
     __device__ uint32_t PointCount() const { return p.total_particle_count + p.total_grid_count; }
     __device__ bool IsDense(uint32_t owner) const {
@@ -161,7 +167,13 @@ struct System {
             j += dof < 3 ? (&row.b.jlin.x)[dof] : (&row.b.jang.x)[dof - 3];
         return j;
     }
-    __device__ Vec3 Column(uint32_t owner, const Head& h, uint32_t dof) const {
+    __device__ Vec3 Column(const Term& t, const Head& h, uint32_t dof) const {
+        if (t.span.strip) {
+            const float* j = (t.span.strip == 1 ? chain : chain_b) + size_t{h.slot} * p.max_dof + dof;
+            const uint32_t d = t.span.stride;
+            return Axes(h) == 3 ? Vec3{j[0], j[d], j[2 * d]} : Vec3{j[0], 0, 0};
+        }
+        const uint32_t owner = t.owner;
         Vec3 j{DenseJ(owner, h.slot, dof), 0, 0};
         if (Axes(h) == 3) {
             j.y = DenseJ(owner, Axis(h, 1), dof);
@@ -207,6 +219,7 @@ uint64_t BindScratch(const Params& p, uint32_t* base, BlockScratch* result);
 Status Prepare(const ModelView& model, const DataView& data, const System& a, cudaStream_t stream);
 Status Commit(const ModelView& model, const DataView& data, System a, cudaStream_t stream);
 Status Solve(const System& a, cudaStream_t stream);
-Status SolveResident(const System& a, cudaStream_t stream);
+bool Resident(const Params& p);
+Status SolveResident(const ModelView& model, const DataView& data, const System& a, cudaStream_t stream);
 
 }  // namespace nuka::phi::pal

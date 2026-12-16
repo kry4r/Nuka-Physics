@@ -3,7 +3,7 @@
 #include <cub/device/device_select.cuh>
 #include <thrust/iterator/counting_iterator.h>
 #include "phi/backend_cuda/launch.cuh"
-#include "phi/backend_cuda/ops/pal_ssn_system.cuh"
+#include "phi/backend_cuda/ops/pal_ssn_owners.cuh"
 #include "phi/backend_cuda/ops/word_spans.cuh"
 
 namespace nuka::phi::pal {
@@ -229,66 +229,8 @@ __global__ void InitializePoints(const __grid_constant__ System a, PointMassView
 }
 
 __global__ void InitializeDense(const __grid_constant__ System a, ArticulationDeviceState state, DataView data) {
-    const auto& p = a.p;
-    const auto& s = a.s;
-    const uint32_t i = blockIdx.x, lane = threadIdx.x;
-    const bool rigid = i < p.total_body_count;
-    const uint32_t index = rigid ? i : i - p.total_body_count;
-    const uint32_t stride = rigid ? kRigid : p.max_dof;
-    const size_t offset = rigid ? size_t{i} * stride : size_t{p.total_body_count} * kRigid + size_t{index} * stride;
-    const size_t start = rigid ? size_t{i} * stride * stride :
-        size_t{p.total_body_count} * kRigid * kRigid + size_t{index} * stride * stride;
-    Dense b{0, s.coordinates + offset, s.mass + start, s.factor + start, s.inertia + start, false};
-    __shared__ uint32_t roots[kMaxArticulationDof];
-    __shared__ uint32_t dimension;
-    if (rigid) {
-        if (lane) return;
-        const float inv = data.body_inv_mass[i];
-        SymmetricMat3 inertia{};
-        if (!(inv >= 0 && inv <= FLT_MAX) || (inv && !vbd::Invert(data.body_world_inv_inertia[i], 0, &inertia))) {
-            a.Fail(i / (p.total_body_count / p.env_count), p.total_particle_count + i, nk::BlockSolveFailure::InvalidMass);
-            s.dense[i] = b;
-            return;
-        }
-        b.dimension = inv > 0 ? kRigid : 0;
-        Vec3 linear = data.body_linear_velocity[i], angular = data.body_angular_velocity[i];
-        for (uint32_t j = 0; j < kRigid; ++j) {
-            b.x[j].root = j;
-            b.x[j].tail = 0;
-            b.x[j].u = b.x[j].free = j < 3 ? (&linear.x)[j] : (&angular.x)[j - 3];
-            for (uint32_t k = 0; k < kRigid; ++k) {
-                const Vec3 axis{float(k == 3), float(k == 4), float(k == 5)};
-                const auto col = inertia.Multiply(axis);
-                b.mass[j * kRigid + k] = j < 3 ? (k == j && inv ? 1 / inv : 0) : (&col.x)[j - 3];
-            }
-        }
-        s.dense[i] = b;
-        return;
-    }
-    const size_t base = size_t{index} * stride;
-    if (lane < stride) {
-        uint32_t link, component;
-        const bool exists = ArticulationDofLocation(state, index, lane, &link, &component);
-        data.qdot_flat[base + lane] = exists ? DofVelocity(state, link, component) : 0;
-        roots[lane] = exists && (!p.mimic_couplings || data.mimic_root_dof[base + lane] == lane) ? lane : ~0u;
-    }
-    __syncthreads();
-    if (!lane) {
-        dimension = 0;
-        for (uint32_t j = 0; j < stride; ++j)
-            if (roots[j] != ~0u) roots[dimension++] = j;
-        b.dimension = dimension;
-        s.dense[i] = b;
-    }
-    __syncthreads();
-    if (lane < dimension) {
-        b.x[lane].root = roots[lane];
-        b.x[lane].tail = 0;
-        b.x[lane].u = b.x[lane].free = data.qdot_flat[base + roots[lane]];
-        const float* m = (p.mimic_couplings ? data.m_reduced : data.m) + base * stride;
-        for (uint32_t j = 0; j < dimension; ++j)
-            b.mass[lane * dimension + j] = m[roots[lane] * stride + roots[j]];
-    }
+    __shared__ uint32_t roots[kMaxArticulationDof], dimension;
+    LoadOwner<false>(a, state, data, blockIdx.x, threadIdx.x, roots, dimension);
 }
 
 __device__ bool Incident(const BlockScratch& s, uint32_t owner) {
@@ -398,8 +340,10 @@ uint64_t BindScratch(const Params& p, uint32_t* base, BlockScratch* result) {
     const uint64_t matrices = uint64_t{p.total_body_count} * kRigid * kRigid +
                               uint64_t{p.articulation_count} * p.max_dof * p.max_dof;
     take(s.mass, matrices);
-    take(s.factor, matrices);
-    take(s.inertia, matrices);
+    // A packed double triangle fits in the single precision allocation plus a diagonal.
+    const auto coordinates = uint64_t{p.total_body_count} * kRigid + uint64_t{p.articulation_count} * p.max_dof;
+    take(s.factor, matrices + coordinates);
+    take(s.inertia, matrices + coordinates);
     take(s.elements, uint64_t{p.vertex_blocks.elements} * p.env_count);
     take(s.partial, 2 * std::max<uint64_t>(1, (std::max({points, rows, dense, uint64_t{p.vertex_blocks.elements}}) +
         kThreads - 1) / kThreads));
