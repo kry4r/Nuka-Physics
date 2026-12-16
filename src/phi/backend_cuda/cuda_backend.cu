@@ -135,21 +135,44 @@ struct CudaEvent {
     cudaEvent_t event;
 };
 
+constexpr uint32_t capture_lanes = 4u;
+
+struct CaptureBackend : CudaBackend {
+    std::array<cudaStream_t, capture_lanes - 2u> extra{};
+
+    cudaError_t CreateBranches() {
+        for (auto& stream : extra) {
+            const auto result = cudaStreamCreate(&stream);
+            if (result != cudaSuccess) return result;
+        }
+        return cudaSuccess;
+    }
+
+    ~CaptureBackend() {
+        for (auto stream : extra) if (stream) cudaStreamDestroy(stream);
+    }
+};
+
 struct CaptureEvents {
-    cudaEvent_t fork;
-    cudaEvent_t join;
+    cudaEvent_t fork{};
+    std::array<cudaEvent_t, capture_lanes - 1u> join{};
     std::vector<cudaEvent_t> completed;
 
-    explicit CaptureEvents(int count) : completed(count) {
-        cudaEventCreateWithFlags(&fork, cudaEventDisableTiming);
-        cudaEventCreateWithFlags(&join, cudaEventDisableTiming);
-        for (auto& event : completed) cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
+    explicit CaptureEvents(int count) : completed(count) {}
+
+    cudaError_t Create() {
+        auto result = cudaEventCreateWithFlags(&fork, cudaEventDisableTiming);
+        for (auto& event : join)
+            if (result == cudaSuccess) result = cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
+        for (auto& event : completed)
+            if (result == cudaSuccess) result = cudaEventCreateWithFlags(&event, cudaEventDisableTiming);
+        return result;
     }
 
     ~CaptureEvents() {
-        for (auto event : completed) cudaEventDestroy(event);
-        cudaEventDestroy(join);
-        cudaEventDestroy(fork);
+        for (auto event : completed) if (event) cudaEventDestroy(event);
+        for (auto event : join) if (event) cudaEventDestroy(event);
+        if (fork) cudaEventDestroy(fork);
     }
 };
 
@@ -171,7 +194,7 @@ void BackendFreeImpl(Backend* b) {
     if (cb->capture != nullptr) { (void)cudaStreamDestroy(cb->capture); }
     (void)cudaStreamDestroy(cb->capture_branch);
     if (cb->owns_main)          { (void)cudaStreamDestroy(cb->main); }
-    delete cb;
+    delete static_cast<CaptureBackend*>(cb);
 }
 
 // Dispatch a single op onto an explicit stream (shared by dispatch + capture).
@@ -254,10 +277,12 @@ Plan* BackendPlanCreateImpl(Backend* b, const ModelView& model,
         return nullptr;
     }
     auto native = cudaSetDevice(cb->device_id);
-    constexpr uint32_t capture_lanes = 2u;
     const auto schedule = BuildOpSchedule(calls, n_calls, capture_lanes);
     CaptureEvents events(n_calls);
-    const std::array<cudaStream_t, capture_lanes> streams{cb->capture, cb->capture_branch};
+    std::array<cudaStream_t, capture_lanes> streams{cb->capture, cb->capture_branch};
+    const auto& extra = static_cast<CaptureBackend*>(cb)->extra;
+    std::copy(extra.begin(), extra.end(), streams.begin() + 2u);
+    if (native == cudaSuccess) native = events.Create();
     if (native == cudaSuccess)
         native = cudaStreamBeginCapture(cb->capture, cudaStreamCaptureModeThreadLocal);
     if (native != cudaSuccess) {
@@ -265,17 +290,23 @@ Plan* BackendPlanCreateImpl(Backend* b, const ModelView& model,
         return nullptr;
     }
     NkOp current = NkOp::Count;
-    cudaEventRecord(events.fork, cb->capture);
-    cudaStreamWaitEvent(cb->capture_branch, events.fork, 0u);
+    const auto check = [&](cudaError_t result) {
+        if (result != cudaSuccess && failure.status == Status::Ok)
+            SetExecutionError(&failure, CudaStatus(result), current, result, cudaGetErrorString(result));
+    };
+    check(cudaEventRecord(events.fork, cb->capture));
+    for (uint32_t i = 1u; i < capture_lanes; ++i)
+        check(cudaStreamWaitEvent(streams[i], events.fork, 0u));
     try {
-        for (int i = 0; i < n_calls; ++i) {
+        for (int i = 0; i < n_calls && failure.status == Status::Ok; ++i) {
             current = calls[i].op;
             const auto lane = schedule[i].lane;
             for (const int dependency : schedule[i].dependencies)
                 if (schedule[dependency].lane != lane)
-                    cudaStreamWaitEvent(streams[lane], events.completed[dependency], 0u);
+                    check(cudaStreamWaitEvent(streams[lane], events.completed[dependency], 0u));
+            if (failure.status != Status::Ok) break;
             const auto status = DispatchOn(model, data, calls[i], streams[lane], cb->programmatic_launch);
-            cudaEventRecord(events.completed[i], streams[lane]);
+            check(cudaEventRecord(events.completed[i], streams[lane]));
             if (status != Status::Ok) {
                 SetExecutionError(&failure, status, current, cudaSuccess,
                                   "operator failed during graph capture");
@@ -291,8 +322,10 @@ Plan* BackendPlanCreateImpl(Backend* b, const ModelView& model,
                           "unknown exception during graph capture");
     }
     cudaGraph_t graph = nullptr;
-    cudaEventRecord(events.join, cb->capture_branch);
-    cudaStreamWaitEvent(cb->capture, events.join, 0u);
+    for (uint32_t i = 1u; i < capture_lanes; ++i) {
+        check(cudaEventRecord(events.join[i - 1u], streams[i]));
+        check(cudaStreamWaitEvent(cb->capture, events.join[i - 1u], 0u));
+    }
     native = cudaStreamEndCapture(cb->capture, &graph);
     if (failure.status != Status::Ok || native != cudaSuccess || graph == nullptr) {
         if (failure.status == Status::Ok)
@@ -557,13 +590,14 @@ Backend* DeviceInitBackendImpl(Device* d, const char* /*params_json*/) {
     CudaDevice* cd = AsDevice(d);
     if (cudaSetDevice(cd->device_id) != cudaSuccess) return nullptr;
 
-    CudaBackend* cb = new CudaBackend{};
+    auto* cb = new CaptureBackend{};
     cb->iface     = &kCudaBackendI;
     cb->device_id = cd->device_id;
     cb->programmatic_launch = cd->programmatic_launch;
     if (cudaStreamCreate(&cb->main) != cudaSuccess ||
         cudaStreamCreate(&cb->capture) != cudaSuccess ||
-        cudaStreamCreate(&cb->capture_branch) != cudaSuccess) {
+        cudaStreamCreate(&cb->capture_branch) != cudaSuccess ||
+        cb->CreateBranches() != cudaSuccess) {
         (void)cudaGetLastError();
         if (cb->capture_branch != nullptr) { (void)cudaStreamDestroy(cb->capture_branch); }
         if (cb->capture != nullptr) { (void)cudaStreamDestroy(cb->capture); }
