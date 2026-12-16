@@ -316,7 +316,7 @@ __device__ __noinline__ Vec3 RefineMomentum(const System& a, const Group& g, boo
     }
     for (uint32_t i = g.rank; i < g.Points(); i += g.size) {
         const auto id = g.point_ids[i], v = a.Vertex(id);
-        if (v != ~0u && a.vertices.offsets[v + 1] != a.vertices.offsets[v]) continue;
+        if (!a.position && v != ~0u && a.vertices.offsets[v + 1] != a.vertices.offsets[v]) continue;
         auto& x = a.PointAt(id);
         x.u += x.tail + x.force / x.mass;
         x.tail = {};
@@ -380,7 +380,7 @@ __device__ __noinline__ void Iterate(const System& a, const Group& g) {
         Vec3 row{g.Max(local.x), g.Max(local.y), g.Max(local.z)};
         float momentum = !a.position && g.Max(projected) > 0 ? Gradient(a, g) : primal;
         float largest = fmaxf(MaxAbs(row), momentum);
-        if (!a.position && MaxAbs(row) <= tolerance && g.dense + g.Points() > 1 && momentum > 0 &&
+        if (MaxAbs(row) <= tolerance && g.dense + g.Points() > 1 && momentum > 0 &&
             outer + 1 < budget) {
             const bool nonlinear = momentum > tolerance;
             if (!nonlinear || (g.Elements() && momentum <= ImpulseResolution(a, g))) {
