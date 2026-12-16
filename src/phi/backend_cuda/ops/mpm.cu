@@ -237,7 +237,6 @@ struct MpmSortScratchLayout {
     uint64_t active_flags_off = 0u;
     uint64_t cell_start_off = 0u;
     uint64_t cell_end_off = 0u;
-    uint64_t node_ids_off = 0u;
     uint64_t active_count_off = 0u;
     uint64_t occupied_cells_off = 0u;
     uint64_t occupied_count_off = 0u;
@@ -302,8 +301,7 @@ struct MpmSortScratchLayout {
         active_flags_off = AlignScratch(active_nodes_off + node_bytes);
         cell_start_off = AlignScratch(active_flags_off + node_bytes);
         cell_end_off = AlignScratch(cell_start_off + cell_bytes);
-        node_ids_off = AlignScratch(cell_end_off + cell_bytes);
-        active_count_off = AlignScratch(node_ids_off + node_bytes);
+        active_count_off = AlignScratch(cell_end_off + cell_bytes);
         occupied_cells_off = AlignScratch(active_count_off + sizeof(uint32_t));
         occupied_count_off = AlignScratch(occupied_cells_off +
                                           uint64_t{particle_count} * sizeof(uint32_t));
@@ -373,7 +371,7 @@ struct CudaMpmArithmetic {
 __global__ void MpmClearStatusBitsKernel(uint32_t* env_status, uint32_t env_count) {
     const uint32_t e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= env_count) return;
-    env_status[e] &= ~(kEnvStatusMpmGridEscape | kEnvStatusMpmOneWayBody | kEnvStatusGridContactOverflow);
+    atomicAnd(env_status + e, ~(kEnvStatusMpmGridEscape | kEnvStatusMpmOneWayBody | kEnvStatusGridContactOverflow));
 }
 
 // Per-body reaction probes contain this interval's linear and angular impulse.
@@ -466,7 +464,8 @@ __global__ void MpmCellKeysKernel(uint32_t mpm_count,
     idx[t] = p;
 }
 
-// Initialize physical grid fields and independent transfer indexing before active work.
+// The previous support covers every written node and cell. Arena creation zeros both counts.
+// An empty list requests full initialization, including the cell sentinel.
 __global__ void MpmGridPrepareKernel(uint32_t total_nodes, uint32_t total_cells,
                                      float* __restrict__ grid_mass,
                                      m::Vec3* __restrict__ grid_momentum,
@@ -475,18 +474,25 @@ __global__ void MpmGridPrepareKernel(uint32_t total_nodes, uint32_t total_cells,
                                      float* __restrict__ grid_inv_mass,
                                      uint32_t* __restrict__ active_node_flags,
                                      uint32_t* __restrict__ cell_start,
-                                     uint32_t* __restrict__ node_ids) {
+                                     const uint32_t* __restrict__ nodes,
+                                     const uint32_t* __restrict__ node_count,
+                                     const uint32_t* __restrict__ cells,
+                                     const uint32_t* __restrict__ cell_count) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
-    for (uint32_t cell = i; cell < total_cells; cell += gridDim.x * blockDim.x)
-        cell_start[cell] = ~0u;
-    if (i >= total_nodes) return;
-    grid_mass[i] = 0.0f;
-    grid_momentum[i] = m::Vec3::Zero();
-    grid_velocity[i] = m::Vec3::Zero();
-    grid_pseudo_velocity[i] = m::Vec3::Zero();
-    grid_inv_mass[i] = 0.0f;
-    active_node_flags[i] = 0u;
-    node_ids[i] = i;
+    const uint32_t occupied = *cell_count;
+    for (uint32_t j = i; j < (occupied ? occupied : total_cells); j += gridDim.x * blockDim.x) {
+        const uint32_t cell = occupied ? cells[j] : j;
+        if (cell < total_cells) cell_start[cell] = ~0u;
+    }
+    const uint32_t active = *node_count;
+    if (i >= (active ? active : total_nodes)) return;
+    const uint32_t node = active ? nodes[i] : i;
+    grid_mass[node] = 0.0f;
+    grid_momentum[node] = m::Vec3::Zero();
+    grid_velocity[node] = m::Vec3::Zero();
+    grid_pseudo_velocity[node] = m::Vec3::Zero();
+    grid_inv_mass[node] = 0.0f;
+    active_node_flags[node] = 0u;
 }
 
 // A half-cell's node on one lattice: the lattice's cell base plus the lane's corner offset.
@@ -1071,7 +1077,6 @@ struct MpmScratch {
     uint32_t* active_flags = nullptr;
     uint32_t* cell_start = nullptr;
     uint32_t* cell_end = nullptr;
-    uint32_t* node_ids = nullptr;
     uint32_t* active_count = nullptr;
     uint32_t* occupied_cells = nullptr;
     uint32_t* occupied_count = nullptr;
@@ -1100,7 +1105,6 @@ MpmScratch PartitionScratch(void* base, uint32_t particle_count, uint32_t node_c
     scratch.active_flags = reinterpret_cast<uint32_t*>(bytes + layout.active_flags_off);
     scratch.cell_start = reinterpret_cast<uint32_t*>(bytes + layout.cell_start_off);
     scratch.cell_end = reinterpret_cast<uint32_t*>(bytes + layout.cell_end_off);
-    scratch.node_ids = reinterpret_cast<uint32_t*>(bytes + layout.node_ids_off);
     scratch.active_count = reinterpret_cast<uint32_t*>(bytes + layout.active_count_off);
     scratch.occupied_cells = reinterpret_cast<uint32_t*>(bytes + layout.occupied_cells_off);
     scratch.occupied_count = reinterpret_cast<uint32_t*>(bytes + layout.occupied_count_off);
@@ -1148,7 +1152,8 @@ cudaError_t LaunchMpmStage(const MpmParams& p, const ModelView& model,
         launch(MpmStage::GridPrepare, MpmGridPrepareKernel, nblocks,
                total_nodes, total_cells, data.grid_mass, data.grid_momentum, data.grid_velocity,
                data.grid_pseudo_vel, data.grid_inv_mass, scratch.active_flags,
-               scratch.cell_start, scratch.node_ids);
+               scratch.cell_start, scratch.active_nodes, scratch.active_count,
+               scratch.occupied_cells, scratch.occupied_count);
         launch(MpmStage::CellKeys, MpmCellKeysKernel, pblocks,
                mpm_count, data.particle_pos, Ppe, mpm_pe, inv_dx, origin,
                p.grid_dims[0], p.grid_dims[1], p.grid_dims[2], cpe,
@@ -1414,13 +1419,7 @@ Status OpMpmStage(const ModelView& model, const DataView& data,
                       total_nodes, finalize_blocks, cell_blocks, inv_dx, origin, stream) != cudaSuccess)
         return Status::Failed;
     if (cudaPeekAtLastError() != cudaSuccess) return Status::Failed;
-    if constexpr (operation == MpmOperation::Commit) {
-        // Eager completion exposes asynchronous faults once per physical interval.
-        cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-        if (cudaStreamIsCapturing(stream, &capture) != cudaSuccess) return Status::Failed;
-        if (capture == cudaStreamCaptureStatusNone && cudaStreamSynchronize(stream) != cudaSuccess)
-            return Status::Failed;
-    }
+    // Device status travels with the interval. Backend synchronization reports asynchronous faults.
     return Status::Ok;
 }
 

@@ -102,6 +102,54 @@ struct BodyHit {
     uint32_t feature = 0u;
 };
 
+// Local bounds keep stand-alone exchange valid even before world AABBs have been built.
+__device__ inline bool OutsideBodyBounds(const nkops::SurfaceQueryView& surfaces, uint32_t body,
+    const nkops::PrimShapeDev& shape, math::Vec3 local, float reach) {
+    if (!(reach >= 0.0f) || body >= surfaces.shape_count) return false;
+    const float r = shape.params[0], h = shape.params[1];
+    math::Vec3 half;
+    switch (shape.kind) {
+        case collision::kShapeSphere: half = {r, r, r}; break;
+        case collision::kShapeCapsule:
+            if (!(h >= 0.0f)) return false;
+            half = {r, r, __fadd_ru(r, h)};
+            break;
+        case collision::kShapeCylinder: half = {r, r, h}; break;
+        case collision::kShapeBox: half = {r, h, shape.params[2]}; break;
+        case collision::kShapeConvexHull:
+        case collision::kShapeSdfMesh: {
+            if (surfaces.mesh.counts.triangles && surfaces.mesh_info &&
+                surfaces.mesh_info[body].triangle_count > 0u) {
+                const auto& info = surfaces.mesh_info[body];
+                if (!collision::MeshSurfaceRangeValid(surfaces.mesh, info)) return false;
+                const auto& root = surfaces.mesh.nodes[info.node_offset];
+                return collision::MeshBoundsDistanceSquared(local, root) > reach * reach;
+            }
+            namespace sdf = ::nuka::runtime::sdf;
+            if (shape.sdf_grid >= surfaces.sdf_grid_count || reach >= sdf::SparseSdfDevice::kOutsideBand)
+                return false;
+            const float* header = surfaces.sdf_headers + size_t{shape.sdf_grid} * kSdfHeaderStride;
+            const uint32_t offset = __float_as_uint(header[7]), count = surfaces.sdf_cell_count[shape.sdf_grid];
+            if (offset > surfaces.sdf_cell_total || count > surfaces.sdf_cell_total - offset ||
+                !(header[3] > 0.0f) || !isfinite(header[3])) return false;
+            if (count == 0u) return true;
+            // The eight trilinear corners must all lie in the stored key interval.
+            const float inv_h = 1.0f / header[3];
+            const int i = sdf::SdfFloorInt((local.x - header[0]) * inv_h);
+            const int j = sdf::SdfFloorInt((local.y - header[1]) * inv_h);
+            const int k = sdf::SdfFloorInt((local.z - header[2]) * inv_h);
+            if (i < 0 || j < 0 || k < 0) return true;
+            const auto* keys = surfaces.sdf_keys + offset;
+            return sdf::PackSdfCellKey(i, j, k) < keys[0] ||
+                   sdf::PackSdfCellKey(i + 1u, j + 1u, k + 1u) > keys[count - 1u];
+        }
+        default: return false;
+    }
+    if (!(half.x >= 0.0f && half.y >= 0.0f && half.z >= 0.0f)) return false;
+    return fabsf(local.x) > __fadd_ru(half.x, reach) || fabsf(local.y) > __fadd_ru(half.y, reach) ||
+           fabsf(local.z) > __fadd_ru(half.z, reach);
+}
+
 // A body is hit when its surface lies within the band the sample and body can close in a step.
 __device__ inline BodyHit QueryBody(const MpmParams& p, const ModelView& model,
     const DataView& data, const nkops::SurfaceQueryView& surfaces, uint32_t env, uint32_t body,
@@ -131,8 +179,9 @@ __device__ inline BodyHit QueryBody(const MpmParams& p, const ModelView& model,
     const float speed = sqrtf(linear.LengthSq()) + sqrtf(angular.LengthSq() * (point - origin).LengthSq());
     const float query_distance = p.body_band + reach + p.dt * speed;
     const auto pose = data.body_pose[env * p.bodies_per_env + body];
-    const auto surface = nkops::QueryCollidableSurface(surfaces, body, shape,
-        nkops::PrimInverseTransformPoint(pose, point), query_distance);
+    const auto local = nkops::PrimInverseTransformPoint(pose, point);
+    if (OutsideBodyBounds(surfaces, body, shape, local, query_distance)) return result;
+    const auto surface = nkops::QueryCollidableSurface(surfaces, body, shape, local, query_distance);
     if (!surface.valid) {
         status |= kEnvStatusMpmOneWayBody | kEnvStatusContactGeometryUnavailable;
         return result;
