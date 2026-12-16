@@ -136,6 +136,10 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowDof, 1, 1, 4, 0},  // chain_jacobian
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 1, 1, 4, 0},  // row_reference_velocity_gain
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 1, 1, 4, 0},  // row_invweight
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 4, 1, 16, 0},  // row_compliant_storage
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowDof, 2, 1, 8, 0},  // energy_split_forward
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 128, 1, 1024, 0},  // energy_split_matrix
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 8, 1, 32, 0},  // energy_row_terms
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 1, 1, 4, 0},  // row_cj_link
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::RowSlot, 1, 3, 12, 0},  // row_cj_point
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::ArticulationDof, 1, 1, 4, 0},  // qdot_flat
@@ -420,13 +424,15 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 4, 1, 16, 0},  // solver_sweep_trace
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 3, 1, 12, 0},  // solver_work_trace
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // solver_dense_motion_trace
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Body, 8, 1, 32, 0},  // body_momentum_residual
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Articulation, 8, 1, 32, 0},  // articulation_momentum_residual
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Env, 6, 1, 24, 0},  // solver_color_counts
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Env, 13, 1, 104, 0},  // solver_phase_time
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // dat_surface_motion
-    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 31, 1, 124, 0},  // energy_ledger
-    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 31, 1, 248, 0},  // energy_ledger_sum
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 45, 1, 180, 0},  // energy_ledger
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 45, 1, 360, 0},  // energy_ledger_sum
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // energy_ledger_status
-    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 195, 1, 780, 0},  // physics_stage_metrics
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 220, 1, 880, 0},  // physics_stage_metrics
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 8, 1, 32, 0},  // contact_audit_counts
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 7, 1, 56, 0},  // contact_audit_metrics
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Particle, 1, 3, 12, 0},  // energy_particle_start
@@ -466,6 +472,43 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::ArticulationDof, 1, 1, 4, 0},  // dof_invweight0
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // particle_surface_neighbour_offsets
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // particle_surface_neighbours
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::ContactSlot, 4, 3, 48, 0},  // ucontact_impulse
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // interval_state_dt
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // interval_particle_pos
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // interval_particle_vel
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 9, 1, 36, 0},  // interval_particle_F
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 9, 1, 36, 0},  // interval_particle_C
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 9, 1, 36, 0},  // interval_particle_plastic_F
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // interval_particle_plastic
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 7, 28, 0},  // interval_body_pose
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // interval_body_linear_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // interval_body_angular_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 9, 1, 36, 0},  // energy_mpm_start_F
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 9, 1, 36, 0},  // energy_mpm_start_plastic_F
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // energy_mpm_start_plastic
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 3, 1, 24, 0},  // energy_grid_entry_momentum
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 3, 1, 24, 0},  // energy_grid_stress_impulse
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 3, 1, 24, 0},  // energy_grid_viscous_impulse
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // energy_grid_free_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // energy_grid_prescribed
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Articulation, 1, 7, 28, 0},  // energy_base_start_pose
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 4, 16, 0},  // energy_link_start_rotation
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 6, 24, 0},  // energy_link_unprojected_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // interval_q
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // interval_qdot
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 4, 16, 0},  // interval_joint_rotation
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // interval_joint_angular_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 6, 24, 0},  // interval_link_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 7, 28, 0},  // interval_base_pose
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 8, 0},  // energy_grid_entry_mass
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Body, 1, 6, 24, 0},  // energy_body_wrench
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Body, 1, 6, 24, 0},  // energy_body_start_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 6, 24, 0},  // energy_link_wrench
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 6, 24, 0},  // energy_link_start_velocity
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Body, 1, 1, 4, 0},  // body_gravity_compensation
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Link, 1, 1, 4, 0},  // joint_actuator_gravity_compensation
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 1, 4, 0},  // joint_gravity_force
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 3, 12, 0},  // energy_joint_start_angular_velocity
 };
 
 inline constexpr const FieldLayout& LayoutOf(FieldId id) {

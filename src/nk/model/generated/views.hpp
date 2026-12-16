@@ -142,6 +142,7 @@ struct ModelView {
     float* dof_invweight0 = nullptr;  // per:articulation_dof arena:persistent owner:model flags:[param]
     uint32_t* particle_surface_neighbour_offsets = nullptr;  // per:scalar arena:persistent owner:model count:particles_per_env+1
     uint32_t* particle_surface_neighbours = nullptr;  // per:scalar arena:persistent owner:model count:particle_surface_neighbours_per_env
+    uint32_t* joint_actuator_gravity_compensation = nullptr;  // per:link arena:persistent owner:model
 };
 
 // Data-owned, mutable per-World state. Pointers index into the nk::Arena
@@ -220,6 +221,10 @@ struct DataView {
     float* chain_jacobian = nullptr;  // per:row_dof arena:scratch owner:data
     float* row_reference_velocity_gain = nullptr;  // per:row_slot arena:scratch owner:data
     float* row_invweight = nullptr;  // per:row_slot arena:scratch owner:data
+    float* row_compliant_storage = nullptr;  // per:row_slot arena:scratch owner:data elem:4
+    float* energy_split_forward = nullptr;  // per:row_dof arena:scratch owner:data elem:2
+    double* energy_split_matrix = nullptr;  // per:row_slot arena:scratch owner:data elem:128
+    float* energy_row_terms = nullptr;  // per:row_slot arena:scratch owner:data elem:8 flags:[readout]
     uint32_t* row_cj_link = nullptr;  // per:row_slot arena:scratch owner:data
     ::nuka::math::Vec3* row_cj_point = nullptr;  // per:row_slot arena:scratch owner:data
     float* qdot_flat = nullptr;  // per:articulation_dof arena:scratch owner:data
@@ -421,13 +426,15 @@ struct DataView {
     float* solver_sweep_trace = nullptr;  // per:scalar arena:scratch owner:data elem:4 count:solver_trace_sweeps*env_count flags:[readout]
     uint32_t* solver_work_trace = nullptr;  // per:scalar arena:scratch owner:data elem:3 count:solver_trace_sweeps*env_count flags:[readout]
     float* solver_dense_motion_trace = nullptr;  // per:scalar arena:scratch owner:data count:solver_trace_sweeps*env_count flags:[readout]
+    float* body_momentum_residual = nullptr;  // per:body arena:scratch owner:data elem:8 flags:[readout]
+    float* articulation_momentum_residual = nullptr;  // per:articulation arena:scratch owner:data elem:8 flags:[readout]
     uint32_t* solver_color_counts = nullptr;  // per:env arena:scratch owner:data elem:6
     uint64_t* solver_phase_time = nullptr;  // per:env arena:scratch owner:data elem:13
     float* dat_surface_motion = nullptr;  // per:scalar arena:scratch owner:data count:particle_surfaces_per_env*env_count
-    float* energy_ledger = nullptr;  // per:scalar arena:scratch owner:data elem:31 count:integration_substeps*env_count flags:[readout]
-    double* energy_ledger_sum = nullptr;  // per:scalar arena:scratch owner:data elem:31 count:integration_substeps*env_count
+    float* energy_ledger = nullptr;  // per:scalar arena:scratch owner:data elem:45 count:integration_substeps*env_count flags:[readout]
+    double* energy_ledger_sum = nullptr;  // per:scalar arena:scratch owner:data elem:45 count:integration_substeps*env_count
     uint32_t* energy_ledger_status = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count flags:[readout]
-    float* physics_stage_metrics = nullptr;  // per:scalar arena:scratch owner:data elem:195 count:integration_substeps*env_count flags:[readout]
+    float* physics_stage_metrics = nullptr;  // per:scalar arena:scratch owner:data elem:220 count:integration_substeps*env_count flags:[readout]
     uint32_t* contact_audit_counts = nullptr;  // per:scalar arena:scratch owner:data elem:8 count:integration_substeps*env_count flags:[readout]
     uint64_t* contact_audit_metrics = nullptr;  // per:scalar arena:scratch owner:data elem:7 count:integration_substeps*env_count flags:[readout]
     ::nuka::math::Vec3* energy_particle_start = nullptr;  // per:particle arena:scratch owner:data
@@ -455,6 +462,42 @@ struct DataView {
     uint32_t* dat_body_parent = nullptr;  // per:body arena:scratch owner:data
     uint32_t* dat_artic_parent = nullptr;  // per:articulation arena:scratch owner:data
     uint32_t* telemetry = nullptr;  // per:scalar arena:scratch owner:data count:telemetry_words flags:[readout]
+    ::nuka::math::Vec3* ucontact_impulse = nullptr;  // per:contact_slot arena:scratch owner:data elem:4 flags:[readout]
+    float* interval_state_dt = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count flags:[readout]
+    ::nuka::math::Vec3* interval_particle_pos = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*particles_per_env flags:[readout]
+    ::nuka::math::Vec3* interval_particle_vel = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*particles_per_env flags:[readout]
+    float* interval_particle_F = nullptr;  // per:scalar arena:scratch owner:data elem:9 count:integration_substeps*env_count*particles_per_env flags:[readout]
+    float* interval_particle_C = nullptr;  // per:scalar arena:scratch owner:data elem:9 count:integration_substeps*env_count*particles_per_env flags:[readout]
+    float* interval_particle_plastic_F = nullptr;  // per:scalar arena:scratch owner:data elem:9 count:integration_substeps*env_count*particles_per_env flags:[readout]
+    float* interval_particle_plastic = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*particles_per_env flags:[readout]
+    ::nuka::math::Transform* interval_body_pose = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*bodies_per_env flags:[readout]
+    ::nuka::math::Vec3* interval_body_linear_velocity = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*bodies_per_env flags:[readout]
+    ::nuka::math::Vec3* interval_body_angular_velocity = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*bodies_per_env flags:[readout]
+    float* energy_mpm_start_F = nullptr;  // per:scalar arena:scratch owner:data elem:9 count:particles_per_env*env_count
+    float* energy_mpm_start_plastic_F = nullptr;  // per:scalar arena:scratch owner:data elem:9 count:particles_per_env*env_count
+    float* energy_mpm_start_plastic = nullptr;  // per:scalar arena:scratch owner:data count:particles_per_env*env_count
+    double* energy_grid_entry_momentum = nullptr;  // per:scalar arena:scratch owner:data elem:3 count:mpm_grid_nodes_per_env*env_count
+    double* energy_grid_stress_impulse = nullptr;  // per:scalar arena:scratch owner:data elem:3 count:mpm_grid_nodes_per_env*env_count
+    double* energy_grid_viscous_impulse = nullptr;  // per:scalar arena:scratch owner:data elem:3 count:mpm_grid_nodes_per_env*env_count
+    ::nuka::math::Vec3* energy_grid_free_velocity = nullptr;  // per:scalar arena:scratch owner:data count:mpm_grid_nodes_per_env*env_count
+    uint32_t* energy_grid_prescribed = nullptr;  // per:scalar arena:scratch owner:data count:mpm_grid_nodes_per_env*env_count
+    ::nuka::math::Transform* energy_base_start_pose = nullptr;  // per:articulation arena:scratch owner:data
+    ::nuka::math::Quat* energy_link_start_rotation = nullptr;  // per:link arena:scratch owner:data
+    ::nuka::nk::Spatial6* energy_link_unprojected_velocity = nullptr;  // per:link arena:scratch owner:data
+    float* interval_q = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout]
+    float* interval_qdot = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout]
+    ::nuka::math::Quat* interval_joint_rotation = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout]
+    ::nuka::math::Vec3* interval_joint_angular_velocity = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout]
+    ::nuka::nk::Spatial6* interval_link_velocity = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout]
+    ::nuka::math::Transform* interval_base_pose = nullptr;  // per:scalar arena:scratch owner:data count:integration_substeps*env_count*articulations_per_env flags:[readout]
+    double* energy_grid_entry_mass = nullptr;  // per:scalar arena:scratch owner:data count:mpm_grid_nodes_per_env*env_count
+    ::nuka::nk::Spatial6* energy_body_wrench = nullptr;  // per:body arena:scratch owner:data
+    ::nuka::nk::Spatial6* energy_body_start_velocity = nullptr;  // per:body arena:scratch owner:data
+    ::nuka::nk::Spatial6* energy_link_wrench = nullptr;  // per:link arena:scratch owner:data
+    ::nuka::nk::Spatial6* energy_link_start_velocity = nullptr;  // per:link arena:scratch owner:data
+    float* body_gravity_compensation = nullptr;  // per:body arena:persistent owner:data flags:[param]
+    float* joint_gravity_force = nullptr;  // per:link arena:scratch owner:data flags:[readout]
+    ::nuka::math::Vec3* energy_joint_start_angular_velocity = nullptr;  // per:link arena:scratch owner:data
 };
 
 } // namespace nuka::phi

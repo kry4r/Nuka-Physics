@@ -111,6 +111,10 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::ChainJacobian, DlpackDtype::kF32, 1, false},  // chain_jacobian
     {FieldId::RowReferenceVelocityGain, DlpackDtype::kF32, 1, false},  // row_reference_velocity_gain
     {FieldId::RowInvweight, DlpackDtype::kF32, 1, false},  // row_invweight
+    {FieldId::RowCompliantStorage, DlpackDtype::kF32, 2, false},  // row_compliant_storage
+    {FieldId::EnergySplitForward, DlpackDtype::kF32, 2, false},  // energy_split_forward
+    {FieldId::EnergySplitMatrix, DlpackDtype::kF64, 2, false},  // energy_split_matrix
+    {FieldId::EnergyRowTerms, DlpackDtype::kF32, 2, true},  // energy_row_terms
     {FieldId::RowCjLink, DlpackDtype::kU32, 1, false},  // row_cj_link
     {FieldId::RowCjPoint, DlpackDtype::kF32, 2, false},  // row_cj_point
     {FieldId::QdotFlat, DlpackDtype::kF32, 1, false},  // qdot_flat
@@ -395,6 +399,8 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::SolverSweepTrace, DlpackDtype::kF32, 2, true},  // solver_sweep_trace
     {FieldId::SolverWorkTrace, DlpackDtype::kU32, 2, true},  // solver_work_trace
     {FieldId::SolverDenseMotionTrace, DlpackDtype::kF32, 1, true},  // solver_dense_motion_trace
+    {FieldId::BodyMomentumResidual, DlpackDtype::kF32, 2, true},  // body_momentum_residual
+    {FieldId::ArticulationMomentumResidual, DlpackDtype::kF32, 2, true},  // articulation_momentum_residual
     {FieldId::SolverColorCounts, DlpackDtype::kU32, 2, false},  // solver_color_counts
     {FieldId::SolverPhaseTime, DlpackDtype::kU64, 2, false},  // solver_phase_time
     {FieldId::DatSurfaceMotion, DlpackDtype::kF32, 1, false},  // dat_surface_motion
@@ -441,6 +447,43 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::DofInvweight0, DlpackDtype::kF32, 1, false},  // dof_invweight0
     {FieldId::ParticleSurfaceNeighbourOffsets, DlpackDtype::kU32, 1, false},  // particle_surface_neighbour_offsets
     {FieldId::ParticleSurfaceNeighbours, DlpackDtype::kU32, 1, false},  // particle_surface_neighbours
+    {FieldId::UcontactImpulse, DlpackDtype::kF32, 2, true},  // ucontact_impulse
+    {FieldId::IntervalStateDt, DlpackDtype::kF32, 1, true},  // interval_state_dt
+    {FieldId::IntervalParticlePos, DlpackDtype::kF32, 2, true},  // interval_particle_pos
+    {FieldId::IntervalParticleVel, DlpackDtype::kF32, 2, true},  // interval_particle_vel
+    {FieldId::IntervalParticleF, DlpackDtype::kF32, 2, true},  // interval_particle_F
+    {FieldId::IntervalParticleC, DlpackDtype::kF32, 2, true},  // interval_particle_C
+    {FieldId::IntervalParticlePlasticF, DlpackDtype::kF32, 2, true},  // interval_particle_plastic_F
+    {FieldId::IntervalParticlePlastic, DlpackDtype::kF32, 1, true},  // interval_particle_plastic
+    {FieldId::IntervalBodyPose, DlpackDtype::kF32, 2, true},  // interval_body_pose
+    {FieldId::IntervalBodyLinearVelocity, DlpackDtype::kF32, 2, true},  // interval_body_linear_velocity
+    {FieldId::IntervalBodyAngularVelocity, DlpackDtype::kF32, 2, true},  // interval_body_angular_velocity
+    {FieldId::EnergyMpmStartF, DlpackDtype::kF32, 2, false},  // energy_mpm_start_F
+    {FieldId::EnergyMpmStartPlasticF, DlpackDtype::kF32, 2, false},  // energy_mpm_start_plastic_F
+    {FieldId::EnergyMpmStartPlastic, DlpackDtype::kF32, 1, false},  // energy_mpm_start_plastic
+    {FieldId::EnergyGridEntryMomentum, DlpackDtype::kF64, 2, false},  // energy_grid_entry_momentum
+    {FieldId::EnergyGridStressImpulse, DlpackDtype::kF64, 2, false},  // energy_grid_stress_impulse
+    {FieldId::EnergyGridViscousImpulse, DlpackDtype::kF64, 2, false},  // energy_grid_viscous_impulse
+    {FieldId::EnergyGridFreeVelocity, DlpackDtype::kF32, 2, false},  // energy_grid_free_velocity
+    {FieldId::EnergyGridPrescribed, DlpackDtype::kU32, 1, false},  // energy_grid_prescribed
+    {FieldId::EnergyBaseStartPose, DlpackDtype::kF32, 2, false},  // energy_base_start_pose
+    {FieldId::EnergyLinkStartRotation, DlpackDtype::kF32, 2, false},  // energy_link_start_rotation
+    {FieldId::EnergyLinkUnprojectedVelocity, DlpackDtype::kF32, 2, false},  // energy_link_unprojected_velocity
+    {FieldId::IntervalQ, DlpackDtype::kF32, 1, true},  // interval_q
+    {FieldId::IntervalQdot, DlpackDtype::kF32, 1, true},  // interval_qdot
+    {FieldId::IntervalJointRotation, DlpackDtype::kF32, 2, true},  // interval_joint_rotation
+    {FieldId::IntervalJointAngularVelocity, DlpackDtype::kF32, 2, true},  // interval_joint_angular_velocity
+    {FieldId::IntervalLinkVelocity, DlpackDtype::kF32, 2, true},  // interval_link_velocity
+    {FieldId::IntervalBasePose, DlpackDtype::kF32, 2, true},  // interval_base_pose
+    {FieldId::EnergyGridEntryMass, DlpackDtype::kF64, 1, false},  // energy_grid_entry_mass
+    {FieldId::EnergyBodyWrench, DlpackDtype::kF32, 2, false},  // energy_body_wrench
+    {FieldId::EnergyBodyStartVelocity, DlpackDtype::kF32, 2, false},  // energy_body_start_velocity
+    {FieldId::EnergyLinkWrench, DlpackDtype::kF32, 2, false},  // energy_link_wrench
+    {FieldId::EnergyLinkStartVelocity, DlpackDtype::kF32, 2, false},  // energy_link_start_velocity
+    {FieldId::BodyGravityCompensation, DlpackDtype::kF32, 1, false},  // body_gravity_compensation
+    {FieldId::JointActuatorGravityCompensation, DlpackDtype::kU32, 1, false},  // joint_actuator_gravity_compensation
+    {FieldId::JointGravityForce, DlpackDtype::kF32, 1, true},  // joint_gravity_force
+    {FieldId::EnergyJointStartAngularVelocity, DlpackDtype::kF32, 2, false},  // energy_joint_start_angular_velocity
 };
 
 } // namespace nuka::nk

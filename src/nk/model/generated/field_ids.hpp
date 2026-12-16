@@ -97,6 +97,10 @@ enum class FieldId : uint16_t {
     ChainJacobian,  // chain_jacobian (per:row_dof arena:scratch owner:data)
     RowReferenceVelocityGain,  // row_reference_velocity_gain (per:row_slot arena:scratch owner:data)
     RowInvweight,  // row_invweight (per:row_slot arena:scratch owner:data)
+    RowCompliantStorage,  // row_compliant_storage (per:row_slot arena:scratch owner:data elem:4)
+    EnergySplitForward,  // energy_split_forward (per:row_dof arena:scratch owner:data elem:2)
+    EnergySplitMatrix,  // energy_split_matrix (per:row_slot arena:scratch owner:data elem:128)
+    EnergyRowTerms,  // energy_row_terms (per:row_slot arena:scratch owner:data elem:8 flags:[readout])
     RowCjLink,  // row_cj_link (per:row_slot arena:scratch owner:data)
     RowCjPoint,  // row_cj_point (per:row_slot arena:scratch owner:data)
     QdotFlat,  // qdot_flat (per:articulation_dof arena:scratch owner:data)
@@ -381,13 +385,15 @@ enum class FieldId : uint16_t {
     SolverSweepTrace,  // solver_sweep_trace (per:scalar arena:scratch owner:data elem:4 count:solver_trace_sweeps*env_count flags:[readout])
     SolverWorkTrace,  // solver_work_trace (per:scalar arena:scratch owner:data elem:3 count:solver_trace_sweeps*env_count flags:[readout])
     SolverDenseMotionTrace,  // solver_dense_motion_trace (per:scalar arena:scratch owner:data count:solver_trace_sweeps*env_count flags:[readout])
+    BodyMomentumResidual,  // body_momentum_residual (per:body arena:scratch owner:data elem:8 flags:[readout])
+    ArticulationMomentumResidual,  // articulation_momentum_residual (per:articulation arena:scratch owner:data elem:8 flags:[readout])
     SolverColorCounts,  // solver_color_counts (per:env arena:scratch owner:data elem:6)
     SolverPhaseTime,  // solver_phase_time (per:env arena:scratch owner:data elem:13)
     DatSurfaceMotion,  // dat_surface_motion (per:scalar arena:scratch owner:data count:particle_surfaces_per_env*env_count)
-    EnergyLedger,  // energy_ledger (per:scalar arena:scratch owner:data elem:31 count:integration_substeps*env_count flags:[readout])
-    EnergyLedgerSum,  // energy_ledger_sum (per:scalar arena:scratch owner:data elem:31 count:integration_substeps*env_count)
+    EnergyLedger,  // energy_ledger (per:scalar arena:scratch owner:data elem:45 count:integration_substeps*env_count flags:[readout])
+    EnergyLedgerSum,  // energy_ledger_sum (per:scalar arena:scratch owner:data elem:45 count:integration_substeps*env_count)
     EnergyLedgerStatus,  // energy_ledger_status (per:scalar arena:scratch owner:data count:integration_substeps*env_count flags:[readout])
-    PhysicsStageMetrics,  // physics_stage_metrics (per:scalar arena:scratch owner:data elem:195 count:integration_substeps*env_count flags:[readout])
+    PhysicsStageMetrics,  // physics_stage_metrics (per:scalar arena:scratch owner:data elem:220 count:integration_substeps*env_count flags:[readout])
     ContactAuditCounts,  // contact_audit_counts (per:scalar arena:scratch owner:data elem:8 count:integration_substeps*env_count flags:[readout])
     ContactAuditMetrics,  // contact_audit_metrics (per:scalar arena:scratch owner:data elem:7 count:integration_substeps*env_count flags:[readout])
     EnergyParticleStart,  // energy_particle_start (per:particle arena:scratch owner:data)
@@ -427,6 +433,43 @@ enum class FieldId : uint16_t {
     DofInvweight0,  // dof_invweight0 (per:articulation_dof arena:persistent owner:model flags:[param])
     ParticleSurfaceNeighbourOffsets,  // particle_surface_neighbour_offsets (per:scalar arena:persistent owner:model count:particles_per_env+1)
     ParticleSurfaceNeighbours,  // particle_surface_neighbours (per:scalar arena:persistent owner:model count:particle_surface_neighbours_per_env)
+    UcontactImpulse,  // ucontact_impulse (per:contact_slot arena:scratch owner:data elem:4 flags:[readout])
+    IntervalStateDt,  // interval_state_dt (per:scalar arena:scratch owner:data count:integration_substeps*env_count flags:[readout])
+    IntervalParticlePos,  // interval_particle_pos (per:scalar arena:scratch owner:data count:integration_substeps*env_count*particles_per_env flags:[readout])
+    IntervalParticleVel,  // interval_particle_vel (per:scalar arena:scratch owner:data count:integration_substeps*env_count*particles_per_env flags:[readout])
+    IntervalParticleF,  // interval_particle_F (per:scalar arena:scratch owner:data elem:9 count:integration_substeps*env_count*particles_per_env flags:[readout])
+    IntervalParticleC,  // interval_particle_C (per:scalar arena:scratch owner:data elem:9 count:integration_substeps*env_count*particles_per_env flags:[readout])
+    IntervalParticlePlasticF,  // interval_particle_plastic_F (per:scalar arena:scratch owner:data elem:9 count:integration_substeps*env_count*particles_per_env flags:[readout])
+    IntervalParticlePlastic,  // interval_particle_plastic (per:scalar arena:scratch owner:data count:integration_substeps*env_count*particles_per_env flags:[readout])
+    IntervalBodyPose,  // interval_body_pose (per:scalar arena:scratch owner:data count:integration_substeps*env_count*bodies_per_env flags:[readout])
+    IntervalBodyLinearVelocity,  // interval_body_linear_velocity (per:scalar arena:scratch owner:data count:integration_substeps*env_count*bodies_per_env flags:[readout])
+    IntervalBodyAngularVelocity,  // interval_body_angular_velocity (per:scalar arena:scratch owner:data count:integration_substeps*env_count*bodies_per_env flags:[readout])
+    EnergyMpmStartF,  // energy_mpm_start_F (per:scalar arena:scratch owner:data elem:9 count:particles_per_env*env_count)
+    EnergyMpmStartPlasticF,  // energy_mpm_start_plastic_F (per:scalar arena:scratch owner:data elem:9 count:particles_per_env*env_count)
+    EnergyMpmStartPlastic,  // energy_mpm_start_plastic (per:scalar arena:scratch owner:data count:particles_per_env*env_count)
+    EnergyGridEntryMomentum,  // energy_grid_entry_momentum (per:scalar arena:scratch owner:data elem:3 count:mpm_grid_nodes_per_env*env_count)
+    EnergyGridStressImpulse,  // energy_grid_stress_impulse (per:scalar arena:scratch owner:data elem:3 count:mpm_grid_nodes_per_env*env_count)
+    EnergyGridViscousImpulse,  // energy_grid_viscous_impulse (per:scalar arena:scratch owner:data elem:3 count:mpm_grid_nodes_per_env*env_count)
+    EnergyGridFreeVelocity,  // energy_grid_free_velocity (per:scalar arena:scratch owner:data count:mpm_grid_nodes_per_env*env_count)
+    EnergyGridPrescribed,  // energy_grid_prescribed (per:scalar arena:scratch owner:data count:mpm_grid_nodes_per_env*env_count)
+    EnergyBaseStartPose,  // energy_base_start_pose (per:articulation arena:scratch owner:data)
+    EnergyLinkStartRotation,  // energy_link_start_rotation (per:link arena:scratch owner:data)
+    EnergyLinkUnprojectedVelocity,  // energy_link_unprojected_velocity (per:link arena:scratch owner:data)
+    IntervalQ,  // interval_q (per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout])
+    IntervalQdot,  // interval_qdot (per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout])
+    IntervalJointRotation,  // interval_joint_rotation (per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout])
+    IntervalJointAngularVelocity,  // interval_joint_angular_velocity (per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout])
+    IntervalLinkVelocity,  // interval_link_velocity (per:scalar arena:scratch owner:data count:integration_substeps*env_count*links_per_env flags:[readout])
+    IntervalBasePose,  // interval_base_pose (per:scalar arena:scratch owner:data count:integration_substeps*env_count*articulations_per_env flags:[readout])
+    EnergyGridEntryMass,  // energy_grid_entry_mass (per:scalar arena:scratch owner:data count:mpm_grid_nodes_per_env*env_count)
+    EnergyBodyWrench,  // energy_body_wrench (per:body arena:scratch owner:data)
+    EnergyBodyStartVelocity,  // energy_body_start_velocity (per:body arena:scratch owner:data)
+    EnergyLinkWrench,  // energy_link_wrench (per:link arena:scratch owner:data)
+    EnergyLinkStartVelocity,  // energy_link_start_velocity (per:link arena:scratch owner:data)
+    BodyGravityCompensation,  // body_gravity_compensation (per:body arena:persistent owner:data flags:[param])
+    JointActuatorGravityCompensation,  // joint_actuator_gravity_compensation (per:link arena:persistent owner:model)
+    JointGravityForce,  // joint_gravity_force (per:link arena:scratch owner:data flags:[readout])
+    EnergyJointStartAngularVelocity,  // energy_joint_start_angular_velocity (per:link arena:scratch owner:data)
     Count
 };
 
@@ -519,6 +562,10 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "chain_jacobian",
     "row_reference_velocity_gain",
     "row_invweight",
+    "row_compliant_storage",
+    "energy_split_forward",
+    "energy_split_matrix",
+    "energy_row_terms",
     "row_cj_link",
     "row_cj_point",
     "qdot_flat",
@@ -803,6 +850,8 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "solver_sweep_trace",
     "solver_work_trace",
     "solver_dense_motion_trace",
+    "body_momentum_residual",
+    "articulation_momentum_residual",
     "solver_color_counts",
     "solver_phase_time",
     "dat_surface_motion",
@@ -849,6 +898,43 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "dof_invweight0",
     "particle_surface_neighbour_offsets",
     "particle_surface_neighbours",
+    "ucontact_impulse",
+    "interval_state_dt",
+    "interval_particle_pos",
+    "interval_particle_vel",
+    "interval_particle_F",
+    "interval_particle_C",
+    "interval_particle_plastic_F",
+    "interval_particle_plastic",
+    "interval_body_pose",
+    "interval_body_linear_velocity",
+    "interval_body_angular_velocity",
+    "energy_mpm_start_F",
+    "energy_mpm_start_plastic_F",
+    "energy_mpm_start_plastic",
+    "energy_grid_entry_momentum",
+    "energy_grid_stress_impulse",
+    "energy_grid_viscous_impulse",
+    "energy_grid_free_velocity",
+    "energy_grid_prescribed",
+    "energy_base_start_pose",
+    "energy_link_start_rotation",
+    "energy_link_unprojected_velocity",
+    "interval_q",
+    "interval_qdot",
+    "interval_joint_rotation",
+    "interval_joint_angular_velocity",
+    "interval_link_velocity",
+    "interval_base_pose",
+    "energy_grid_entry_mass",
+    "energy_body_wrench",
+    "energy_body_start_velocity",
+    "energy_link_wrench",
+    "energy_link_start_velocity",
+    "body_gravity_compensation",
+    "joint_actuator_gravity_compensation",
+    "joint_gravity_force",
+    "energy_joint_start_angular_velocity",
 };
 inline constexpr const char* FieldName(FieldId id) {
     return static_cast<int>(id) < kFieldCount ? kFieldNames[static_cast<int>(id)] : "unknown";
