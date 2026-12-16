@@ -214,8 +214,6 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
     const bool has_mpm = grid_particles_per_env > 0u && cap.mpm_grid_nodes_per_env > 0u;
     const bool has_collidables  =
         (has_bodies || cap.links_per_env > 0) && cap.max_contacts_per_env > 0;
-    std::printf("[Pipeline] has_bodies=%d links_per_env=%u max_contacts_per_env=%u -> has_collidables=%d\n",
-                has_bodies, cap.links_per_env, cap.max_contacts_per_env, has_collidables);
     // deleted the FUSED runtime path; deleted the UnionCsr path. There
     // is now ONE general contact path: PairDriven. Every cooked model uses it.
     const uint32_t family = phi::kContactFamilyPairDriven;

@@ -322,6 +322,8 @@ Plan* BackendPlanCreateImpl(Backend* b, const ModelView& model,
     for (auto node : nodes) {
         cudaGraphNodeType type;
         if (cudaGraphNodeGetType(node, &type) != cudaSuccess) {
+            // Clear consumed introspection errors so subsequent eager ops stay clean.
+            cudaGetLastError();
             allows_child_graph = false;
             continue;
         }
@@ -332,16 +334,29 @@ Plan* BackendPlanCreateImpl(Backend* b, const ModelView& model,
         metrics.copies += type == cudaGraphNodeTypeMemcpy;
     }
     size_t edge_count = 0u;
+    std::vector<cudaGraphEdgeData> edges;
 #if CUDART_VERSION >= 13000
-    cudaGraphGetEdges(graph, nullptr, nullptr, nullptr, &edge_count);
-    std::vector<cudaGraphNode_t> from(edge_count), to(edge_count);
-    std::vector<cudaGraphEdgeData> edges(edge_count);
-    cudaGraphGetEdges(graph, from.data(), to.data(), edges.data(), &edge_count);
+    if (cudaGraphGetEdges(graph, nullptr, nullptr, nullptr, &edge_count) == cudaSuccess) {
+        std::vector<cudaGraphNode_t> from(edge_count), to(edge_count);
+        edges.resize(edge_count);
+        if (cudaGraphGetEdges(graph, from.data(), to.data(), edges.data(), &edge_count) != cudaSuccess) {
+            cudaGetLastError();
+            edges.clear();
+        }
+    } else {
+        cudaGetLastError();
+    }
 #else
-    cudaGraphGetEdges_v2(graph, nullptr, nullptr, nullptr, &edge_count);
-    std::vector<cudaGraphNode_t> from(edge_count), to(edge_count);
-    std::vector<cudaGraphEdgeData> edges(edge_count);
-    cudaGraphGetEdges_v2(graph, from.data(), to.data(), edges.data(), &edge_count);
+    if (cudaGraphGetEdges_v2(graph, nullptr, nullptr, nullptr, &edge_count) == cudaSuccess) {
+        std::vector<cudaGraphNode_t> from(edge_count), to(edge_count);
+        edges.resize(edge_count);
+        if (cudaGraphGetEdges_v2(graph, from.data(), to.data(), edges.data(), &edge_count) != cudaSuccess) {
+            cudaGetLastError();
+            edges.clear();
+        }
+    } else {
+        cudaGetLastError();
+    }
 #endif
     for (const auto& edge : edges)
         metrics.early_launch_dependencies += edge.type == cudaGraphDependencyTypeProgrammatic;
