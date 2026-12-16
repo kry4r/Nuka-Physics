@@ -17,6 +17,8 @@
 
 namespace nuka::phi::contact_cache {
 
+constexpr uint32_t kLocalPoints = 256u;
+
 struct Ranks { uint32_t free, old; };
 struct AddRanks {
     __host__ __device__ Ranks operator()(Ranks a, Ranks b) const {
@@ -128,6 +130,7 @@ inline uint64_t ScratchBytes(uint32_t points, uint32_t envs) {
     if (envs == 0u || points % envs != 0u ||
         uint64_t{points} * 2u > static_cast<uint64_t>(std::numeric_limits<int>::max()))
         throw std::invalid_argument("contact cache exceeds scan index range");
+    if (points / envs <= kLocalPoints) return 0u;
     size_t scan_bytes = 0u, compact_bytes = 0u;
     auto status = cub::DeviceScan::ExclusiveScan(nullptr, scan_bytes,
         RankInput(thrust::counting_iterator<uint32_t>(0u), RankEntry{}),
@@ -169,6 +172,99 @@ struct Workspace {
         temp_bytes = bytes - layout.temp_offset;
     }
 };
+
+// Complete identities distinguish collisions. Minimum source IDs give current points priority.
+__device__ inline uint32_t InsertLocal(KeySource keys, uint32_t id, uint32_t size,
+                                       uint32_t* first, uint32_t* warm,
+                                       const uint32_t* age, uint32_t decay_steps) {
+    uint32_t slot = __umulhi(keys.Bucket(id), size);
+    for (;;) {
+        const uint32_t held = atomicCAS(first + slot, ~0u, id);
+        if (held == ~0u || keys.Same(held, id)) break;
+        if (++slot == size) slot = 0u;
+    }
+    atomicMin(first + slot, id);
+    if (id >= keys.points && age[id - keys.points] < decay_steps)
+        atomicMin(warm + slot, id - keys.points);
+    return slot;
+}
+
+__device__ inline uint32_t MatchLocalPoint(KeySource keys, DataView data, uint32_t decay_steps,
+                                            uint32_t env, uint32_t* first) {
+    const uint32_t n = keys.points_per_env, size = 4u * n + 1u;
+    uint32_t* warm = first + size;
+    for (uint32_t i = threadIdx.x; i < size; i += blockDim.x) first[i] = warm[i] = ~0u;
+    __syncthreads();
+    const uint32_t point = env * n + threadIdx.x, old = keys.points + point;
+    const bool live = threadIdx.x < n && keys.Valid(point);
+    const bool cached = threadIdx.x < n && keys.Valid(old);
+    const auto* age = data.contact_cache_age;
+    const uint32_t a = live ? InsertLocal(keys, point, size, first, warm, age, decay_steps) : 0u;
+    const uint32_t b = cached ? InsertLocal(keys, old, size, first, warm, age, decay_steps) : 0u;
+    __syncthreads();
+    const bool owner = live && first[a] == point;
+    const uint32_t match = owner ? warm[a] : ~0u;
+    const bool matched = match != ~0u && data.ucontact_normal[point].Dot(data.contact_cache_normal[match]) > 0.25f;
+    if (threadIdx.x < n) {
+        data.contact_cache_current_owner[point] = owner;
+        data.contact_cache_old_keep[point] = cached && first[b] == old && decay_steps > 1u && age[point] < decay_steps - 1u;
+    }
+    const uint32_t current = __popc(__ballot_sync(~0u, live));
+    const uint32_t accepted = __popc(__ballot_sync(~0u, matched));
+    const uint32_t extent = __reduce_max_sync(~0u, owner ? threadIdx.x + 1u : 0u);
+    __shared__ uint3 totals[kLocalPoints / 32u];
+    if ((threadIdx.x & 31u) == 0u) totals[threadIdx.x / 32u] = {current, accepted, extent};
+    __syncthreads();
+    if (threadIdx.x == 0u) {
+        uint3 sum = totals[0];
+        for (uint32_t i = 1u; i < blockDim.x / 32u; ++i) {
+            sum.x += totals[i].x;
+            sum.y += totals[i].y;
+            sum.z = max(sum.z, totals[i].z);
+        }
+        data.contact_warm_start_counts[2u * env] = sum.x;
+        data.contact_warm_start_counts[2u * env + 1u] = sum.y;
+        if (data.contact_cache_extent) data.contact_cache_extent[2u * env + 1u] = sum.z;
+    }
+    return match;
+}
+
+// A block owns the complete cache. Select retained sources by their original ascending point rank.
+__device__ inline uint32_t LocalSource(DataView data, uint32_t n, uint32_t env, uint32_t& bound) {
+    const uint32_t lane = threadIdx.x % 32u, warp = threadIdx.x / 32u;
+    const uint32_t begin = env * n, point = begin + threadIdx.x;
+    const bool live = threadIdx.x < n && data.contact_cache_current_owner[point] != 0u;
+    const bool keep = threadIdx.x < n && data.contact_cache_old_keep[point] != 0u;
+    __shared__ uint2 masks[kLocalPoints / 32u];
+    const uint32_t owners = __ballot_sync(~0u, live);
+    const uint32_t retained = __ballot_sync(~0u, keep);
+    if (lane == 0u) masks[warp] = {owners, retained};
+    __syncthreads();
+    uint32_t rank = threadIdx.x - __popc(owners & ((1u << lane) - 1u));
+    for (uint32_t i = 0; i < warp; ++i) rank -= __popc(masks[i].x);
+    uint32_t source = ~0u, used = 0u, prefix = 0u;
+    for (uint32_t i = 0; i < blockDim.x / 32u; ++i) {
+        const uint32_t old = __popc(masks[i].y);
+        if (rank >= prefix && rank < prefix + old)
+            source = begin + i * 32u + __fns(masks[i].y, 0u, int(rank - prefix) + 1);
+        prefix += old;
+        used += __popc(masks[i].x) + old;
+    }
+    auto* extent = data.contact_cache_extent;
+    __shared__ uint32_t rebuild;
+    if (threadIdx.x == 0u) {
+        rebuild = n;
+        if (extent) {
+            const uint32_t next = min(max(extent[2u * env + 1u], used), n);
+            rebuild = max(PreviousBound(extent, env, n), next);
+            extent[2u * env] = next + 1u;
+            extent[2u * env + 1u] = rebuild;
+        }
+    }
+    __syncthreads();
+    bound = rebuild;
+    return source;
+}
 
 // Adjacent exclusive prefixes give each validity flag; only the final entry has no successor.
 static __global__ void CompactSourcesKernel(KeySource keys, const uint32_t* prefix,
