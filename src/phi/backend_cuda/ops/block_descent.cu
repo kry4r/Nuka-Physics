@@ -219,7 +219,10 @@ __global__ void TelemetrySolveKernel(DataView data, BlockDescentSolveParams p, B
     for (uint32_t env = 0u; env < p.env_count; ++env) {
         record->sweeps = max(record->sweeps, data.vbd_velocity_sweep_count[env]);
         for (uint32_t kind = 0u; kind < kResidualClasses; ++kind)
-            converged &= data.solver_residual[env * kResidualClasses + kind] < p.velocity_tolerance;
+            converged &= data.solver_residual[env * kResidualClasses + kind] <= p.velocity_tolerance;
+        if (p.position_iterations && s.env[env].pushes)
+            converged &= s.env[env].position_steps && s.env[env].position_error <= p.velocity_tolerance;
+        converged &= !(data.env_status[env] & kEnvStatusSolverFailure);
     }
     record->sweep_budget = p.iterations;
     if (converged) record->flags |= nk::kTelemetryConverged;
@@ -435,12 +438,10 @@ Status OpBlockDescentSolve(const ModelView& model, const DataView& data,
             if (SolveResident(model, data, a, stream) != Status::Ok) return Status::Failed;
         } else if (Prepare(model, data, a, stream) != Status::Ok || Solve(a, stream) != Status::Ok ||
             Commit(model, data, a, stream) != Status::Ok) return Status::Failed;
-        if (!a.position) {
-            if (MeasureSolve(model, data, *p, s, stream) != Status::Ok) return Status::Failed;
-            if (p->telemetry && LaunchWork(TelemetrySolveKernel, std::max(s.rows, 1u), kThreads, stream,
-                    data, *p, s) != cudaSuccess) return Status::Failed;
-        }
+        if (!a.position && MeasureSolve(model, data, *p, s, stream) != Status::Ok) return Status::Failed;
     }
+    if (p->telemetry && LaunchWork(TelemetrySolveKernel, std::max(s.rows, 1u), kThreads, stream,
+            data, *p, s) != cudaSuccess) return Status::Failed;
     return Status::Ok;
 }
 

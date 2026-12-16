@@ -309,11 +309,11 @@ static __device__ __noinline__ void InitializeHead(const System& a, Head& h) {
     h.tangent = law.cone ? constraint::CoulombTangentSpectralResponse(metric, law.mu, law.secondary) : 0;
     h.tangent_weight = law.cone ? constraint::CoulombTangentSpectralResponse(tangent, law.mu, law.secondary) : 0;
     h.tangent_weight = fmaxf(h.tangent_weight, float(weight));
-    h.tangent_penalty = Penalty(h.tangent_weight, 0, false);
+    h.tangent_penalty = Penalty(h.tangent_weight, 0, false, h.end - h.first);
     h.weight = float(weight);
     h.previous = FLT_MAX;
     h.curvature = {};
-    h.penalty = Penalty(h.weight, law.compliance.x, law.elliptic);
+    h.penalty = Penalty(h.weight, law.compliance.x, law.elliptic, h.end - h.first);
     if (!(weight >= 0 && weight <= FLT_MAX && h.penalty > 0 && isfinite(h.penalty)))
         a.Fail(h.slot / a.p.rows_per_env, ~0u, nk::BlockSolveFailure::InvalidRow, h.slot);
 }

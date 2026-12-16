@@ -36,11 +36,13 @@ __device__ inline Vec3 Dual(const System& a, const Head& h) {
 constexpr float kInitialPenaltyScale = 8;
 constexpr float kMaximumPenaltyScale = 128;
 
-__device__ inline float Penalty(float weight, float compliance, bool elliptic) {
+__device__ inline float Penalty(float weight, float compliance, bool elliptic, uint32_t owners) {
     if (elliptic && compliance > 0) return float(fmin(double(FLT_MAX), 1024.0 / compliance));
     if (compliance > 0 && weight <= 128.0 * compliance)
         return float(fmin(double(FLT_MAX), 2.0 / compliance));
-    return weight > 0 ? float(fmin(double(kInitialPenaltyScale) / (weight + compliance), double(FLT_MAX))) : 1.0f;
+    // Limit the total starting penalty across each distributed stencil, before BCL continuation.
+    const float initial = fminf(kInitialPenaltyScale, sqrtf(kInitialPenaltyScale * kMaximumPenaltyScale) / max(owners, 1u));
+    return weight > 0 ? float(fmin(double(initial) / (weight + compliance), double(FLT_MAX))) : 1.0f;
 }
 
 __device__ inline aug::TangentTerm Response(Law law, Vec3 y, float rho, float tangent, Vec3 r) {
