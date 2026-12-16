@@ -342,6 +342,100 @@ NUKA_VBD_HD inline float ElementForm(const VbdElement& e, const ElementCurvature
     return c.stiffness * x.a.Dot(y.a);
 }
 
+// Apply the strain tangent once and pull it back through the transpose of Vary.
+// Form the zeroth corner by balance so a common translation does no work.
+NUKA_VBD_HD inline void ElementHessianAction(const VbdElement& e, const ElementCurvature& c,
+                                            const Vec3* p, Vec3* out) {
+    const ElementVariation x = Vary(e, c, p);
+    if (e.kind == kVbdTet) {
+        const TetRest r(e);
+        const auto& t = c.tet;
+        const Vec3 dx[3] = {x.a, x.b, x.c};
+        Vec3 df[3]{};
+        if (t.viscous) {
+            for (uint32_t i = 0; i < 3; ++i)
+                for (uint32_t j = 0; j < 3; ++j)
+                    df[j] += t.f[i] * (r.mu * (t.f[i].Dot(dx[j]) + dx[i].Dot(t.f[j])));
+        } else {
+            float modes[3][3];
+            for (uint32_t j = 0; j < 3; ++j) {
+                const Vec3 a = dx[0] * t.v[j].x + dx[1] * t.v[j].y + dx[2] * t.v[j].z;
+                for (uint32_t i = 0; i < 3; ++i) modes[i][j] = t.u[i].Dot(a);
+            }
+            const Vec3 s = t.scaling.Multiply({modes[0][0], modes[1][1], modes[2][2]});
+            modes[0][0] = s.x;
+            modes[1][1] = s.y;
+            modes[2][2] = s.z;
+            uint32_t pair = 0;
+            for (uint32_t i = 0; i < 2; ++i) for (uint32_t j = i + 1; j < 3; ++j, ++pair) {
+                const float spin = 0.5f * t.spin[pair] * (modes[i][j] - modes[j][i]);
+                const float shear = 0.5f * t.shear[pair] * (modes[i][j] + modes[j][i]);
+                modes[i][j] = shear + spin;
+                modes[j][i] = shear - spin;
+            }
+            for (uint32_t j = 0; j < 3; ++j) {
+                const Vec3 v = t.u[0] * modes[0][j] + t.u[1] * modes[1][j] + t.u[2] * modes[2][j];
+                df[0] += v * t.v[j].x;
+                df[1] += v * t.v[j].y;
+                df[2] += v * t.v[j].z;
+            }
+        }
+        for (uint32_t i = 1; i <= 3; ++i) {
+            const Vec3 w = r.Weight(i);
+            out[i] = (df[0] * w.x + df[1] * w.y + df[2] * w.z) * r.Volume();
+        }
+        out[0] = -out[1] - out[2] - out[3];
+        return;
+    }
+    if (e.kind == kVbdTriangle) {
+        const float mu = e.rest[5], lambda = e.rest[6];
+        Vec3 a, b;
+        if (c.neo_hookean && c.modal) {
+            float m[6];
+            NeoHookeanModeCoordinates(c, x, m);
+            const float twist = c.twist * m[2] * 0.70710678118654752f;
+            const float flip = c.flip * m[3] * 0.70710678118654752f;
+            const Vec3 g0 = c.u0 * (c.stress[0] * m[0] + c.stress[1] * m[1]) + c.u1 * (flip + twist) +
+                            c.normal * (c.out[0] * m[4]);
+            const Vec3 g1 = c.u1 * (c.stress[1] * m[0] + c.stress[2] * m[1]) + c.u0 * (flip - twist) +
+                            c.normal * (c.out[1] * m[5]);
+            a = g0 * c.cosine - g1 * c.sine;
+            b = g0 * c.sine + g1 * c.cosine;
+        } else if (c.neo_hookean) {
+            a = x.a * mu;
+            b = x.b * mu;
+        } else {
+            const float trace = lambda * (x.g00 + x.g11);
+            float s[3] = {2.0f * mu * x.g00 + trace, 2.0f * mu * x.g11 + trace, 2.0f * mu * x.g01};
+            if (e.rest[7] > 0.0f) SoftenedStress(c.tangent, mu, lambda, x.g00, x.g11, x.g01, s);
+            a = c.f0 * s[0] + c.f1 * s[2] + x.a * c.stress[0] + x.b * c.stress[1] +
+                c.f1.Cross(c.normal) * (c.barrier * x.s);
+            b = c.f1 * s[1] + c.f0 * s[2] + x.a * c.stress[1] + x.b * c.stress[2] +
+                c.normal.Cross(c.f0) * (c.barrier * x.s);
+        }
+        out[1] = (a * e.rest[0] + b * e.rest[1]) * e.rest[4];
+        out[2] = (a * e.rest[2] + b * e.rest[3]) * e.rest[4];
+        out[0] = -out[1] - out[2];
+        return;
+    }
+    if (c.angle) {
+        out[0] = {};
+        for (uint32_t i = 1; i < VbdElementVertexCount(e.kind); ++i) {
+            out[i] = c.q[i] * (c.stiffness * x.s);
+            out[0] -= out[i];
+        }
+    } else if (e.kind == kVbdSpring) {
+        out[1] = (c.normal * ((1.0f - c.lateral) * c.normal.Dot(x.a)) + x.a * c.lateral) * c.stiffness;
+        out[0] = -out[1];
+    } else if (e.kind == kVbdRodBend && c.l1 > 0.0f && c.l2 > 0.0f) {
+        out[0] = (c.t1 * c.t1.Dot(x.a) - x.a) * (c.stiffness / c.l1);
+        out[2] = (c.t2 * c.t2.Dot(x.a) - x.a) * (c.stiffness * c.sign / c.l2);
+        out[1] = -out[0] - out[2];
+    } else {
+        for (uint32_t i = 0; i < VbdElementVertexCount(e.kind); ++i) out[i] = {};
+    }
+}
+
 // HingeAngleChange with every vertex moving: the edge and both normal products change by products of
 // the moves relative to vertex 0.
 NUKA_VBD_HD inline void HingeMovesChange(const Vec3* x, const Vec3* move, bool* had, bool* has,
@@ -374,6 +468,73 @@ NUKA_VBD_HD inline float BendCosineDrop(const Vec3* x, const Vec3* move) {
     const float turn = e1.Dot(u2) + u1.Dot(e2) + u1.Dot(u2);
     return (e1.Dot(e2) * (d1 * l2 + l1 * d2 + d1 * d2) - turn * (l1 * l2)) / ((l1 * l2) * (k1 * k2));
 }
+
+// Thin, stiff membranes can lose the entire force imbalance when opposing stresses round separately.
+struct MembraneDifferential {
+    double f[2][3];
+    double g00 = -0.5, g11 = -0.5, g01 = 0, jacobian;
+
+    NUKA_VBD_HD MembraneDifferential(const VbdElement& e, const Vec3* start, const Vec3* rate,
+                                     const Vec3* tail, double dt) {
+        for (uint32_t axis = 0; axis < 3; ++axis) {
+            double d[2];
+            for (uint32_t k = 1; k < 3; ++k) {
+                const double u = (double((&rate[k].x)[axis]) - (&rate[0].x)[axis]) +
+                                 (double((&tail[k].x)[axis]) - (&tail[0].x)[axis]);
+                d[k - 1] = (double((&start[k].x)[axis]) - (&start[0].x)[axis]) + dt * u;
+            }
+            for (uint32_t k = 0; k < 2; ++k)
+                f[k][axis] = d[0] * e.rest[k] + d[1] * e.rest[k + 2];
+            g00 += 0.5 * f[0][axis] * f[0][axis];
+            g11 += 0.5 * f[1][axis] * f[1][axis];
+            g01 += 0.5 * f[0][axis] * f[1][axis];
+        }
+        jacobian = sqrt(fmax(0.0, 1 + 2 * (g00 + g11) + 4 * (g00 * g11 - g01 * g01)));
+    }
+
+    NUKA_VBD_HD void Gradient(const VbdElement& e, uint32_t local, double* gradient) const {
+        const double mu = e.rest[5], trace = e.rest[6] * (g00 + g11);
+        const double barrier = jacobian < 1 && jacobian > 0
+            ? mu * (jacobian - 1) / (jacobian * jacobian) : 0;
+        const double s00 = 2 * mu * g00 + trace + barrier * (1 + 2 * g11);
+        const double s11 = 2 * mu * g11 + trace + barrier * (1 + 2 * g00);
+        const double s01 = 2 * (mu - barrier) * g01;
+        const double bx = local ? e.rest[2 * (local - 1)] : -double(e.rest[0]) - e.rest[2];
+        const double by = local ? e.rest[2 * (local - 1) + 1] : -double(e.rest[1]) - e.rest[3];
+        for (uint32_t axis = 0; axis < 3; ++axis)
+            gradient[axis] = e.rest[4] * (f[0][axis] * (s00 * bx + s01 * by) +
+                                           f[1][axis] * (s01 * bx + s11 * by));
+    }
+
+    NUKA_VBD_HD double Change(const VbdElement& e, const Vec3* step, double scale) const {
+        double c00 = 0, c11 = 0, c01 = 0, alignment = 0;
+        for (uint32_t axis = 0; axis < 3; ++axis) {
+            const double u = scale * (double((&step[1].x)[axis]) - (&step[0].x)[axis]);
+            const double v = scale * (double((&step[2].x)[axis]) - (&step[0].x)[axis]);
+            const double a = u * e.rest[0] + v * e.rest[2], b = u * e.rest[1] + v * e.rest[3];
+            c00 += a * (f[0][axis] + 0.5 * a);
+            c11 += b * (f[1][axis] + 0.5 * b);
+            c01 += 0.5 * (a * (f[1][axis] + b) + b * f[0][axis]);
+            const uint32_t j = (axis + 1) % 3;
+            const double r = scale * (double((&step[1].x)[j]) - (&step[0].x)[j]);
+            const double s = scale * (double((&step[2].x)[j]) - (&step[0].x)[j]);
+            alignment += (f[0][axis] * f[1][j] - f[1][axis] * f[0][j]) *
+                ((f[0][axis] + a) * (f[1][j] + r * e.rest[1] + s * e.rest[3]) -
+                 (f[1][axis] + b) * (f[0][j] + r * e.rest[0] + s * e.rest[2]));
+        }
+        const double change = c00 + c11;
+        const double growth = 2 * change + 4 * (g00 * c11 + c00 * (g11 + c11) - c01 * (2 * g01 + c01));
+        const double moved = jacobian * jacobian + growth;
+        if (!(alignment > 0 && moved > 0)) return DBL_MAX;
+        const double delta = growth / (jacobian + sqrt(moved));
+        const double from = fmin(0.0, jacobian - 1), to = fmin(0.0, jacobian - 1 + delta);
+        const double d = from < 0 && to < 0 ? delta : to - from;
+        const double barrier = d - log1p(d / (1 + from));
+        return e.rest[4] * (e.rest[5] * (c00 * (2 * g00 + c00) + c11 * (2 * g11 + c11) +
+                            2 * c01 * (2 * g01 + c01) + barrier) +
+                            0.5 * e.rest[6] * change * (2 * (g00 + g11) + change));
+    }
+};
 
 // Energy change of an element whose vertices move by `move`, as products of the move so that a small
 // move is not lost to cancellation.

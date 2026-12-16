@@ -593,6 +593,8 @@ struct AssembleRowsParams {
     uint32_t measure_contact_response = 0u;
 };
 
+inline constexpr float kDefaultVelocityTolerance = 1.0e-5f;
+
 struct BlockDescentSolveParams {
     float dt;
     uint32_t iterations = 10u;
@@ -626,7 +628,7 @@ struct BlockDescentSolveParams {
     float position_slop = 0.0f;
     float position_max_velocity = 0.0f;
     // An env stops sweeping once its largest residual class falls below this velocity or `iterations` run.
-    float velocity_tolerance = 0.0f;
+    float velocity_tolerance = kDefaultVelocityTolerance;
     // Sweeps per env solver_sweep_trace holds when the telemetry samples sweeps; later sweeps go untraced.
     uint32_t trace_sweeps = 0u;
     // nk::kTelemetry* bits: the solve opens, samples and fills the ring's current record.
@@ -652,15 +654,6 @@ struct RecordTelemetryParams {
     uint32_t energy = 0u;
     float velocity_tolerance = 0.0f;
 };
-
-// Environments of rigid bodies and articulations without particles or grid nodes solve as one warp tile each,
-// a lane holding up to two coordinates.
-inline bool BlockDescentTileRoute(uint32_t particles, uint32_t grid_nodes, uint32_t blocks, uint32_t max_dof) {
-    return particles == 0u && grid_nodes == 0u && blocks > 0u && max_dof <= kMaxArticulationDof;
-}
-
-// A tile environment stops sweeping once every residual class falls below this velocity (m/s).
-inline constexpr float kTileVelocityTolerance = 1.0e-5f;
 
 uint64_t BlockDescentScratchWords(const BlockDescentSolveParams& params);
 

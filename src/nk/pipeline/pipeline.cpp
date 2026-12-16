@@ -252,9 +252,6 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
             ++independent_dof;
         max_independent_dof = std::max(max_independent_dof, independent_dof);
     }
-    const bool dense_tiles = phi::BlockDescentTileRoute(
-        cap.particles_per_env * env_count, cap.mpm_grid_nodes_per_env * env_count,
-        articulation_cnt + cap.bodies_per_env * env_count, max_dof);
     const bool use_inverse_dynamics =
         model.drive_mode == static_cast<uint32_t>(phi::ArticulationControlMode::ComputedTorque) ||
         model.drive_mode == static_cast<uint32_t>(phi::ArticulationControlMode::Osc);
@@ -492,7 +489,7 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
     p_block_descent_.position_beta = cfg.pos_beta;
     p_block_descent_.position_slop = cfg.pos_slop;
     p_block_descent_.position_max_velocity = model.baumgarte_max_velocity;
-    p_block_descent_.velocity_tolerance = dense_tiles ? phi::kTileVelocityTolerance : 0.0f;
+    p_block_descent_.velocity_tolerance = phi::kDefaultVelocityTolerance;
     const char* velocity_tolerance = std::getenv("NUKA_SOLVER_VEL_TOLERANCE");
     if (velocity_tolerance != nullptr) {
         char* end = nullptr;
@@ -518,7 +515,6 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         ? cap.solver_trace_sweeps : 0u;
     p_block_descent_.measure_contact_residual = cfg.measure_contact_residual ||
         p_block_descent_.measure_vertex_audit != 0u ||
-        (!dense_tiles && p_block_descent_.velocity_tolerance > 0.0f) ||
         telemetry ||
         (readout_demand & kReadoutPhysicsDiagnostics) != 0u ||
         (diagnostics != nullptr && diagnostics[0] == '1');
