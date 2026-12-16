@@ -403,8 +403,10 @@ __global__ void EnvQueryPairsKernel(const cg::LbvhNode* __restrict__ nodes,
 // Pair grids up to this many threads test every leaf pair instead of walking the trees.
 constexpr uint64_t kAllPairsItems = uint64_t{1} << 20u;
 
-// One thread per (env x body pair): EnvQueryPairsKernel's pairs, read straight from the body AABBs the tree
-// leaves copy. A warp reserves its pairs' slots at once, saturating at capacity like ReservePairSlot.
+constexpr uint32_t kOrderedBodies = 64u;
+
+// A block prefixes consecutive pair tiles in lexicographic order. Larger grids use a global key sort.
+template <bool Ordered>
 __global__ void EnvAllPairsKernel(const math::Vec3* __restrict__ aabb_lo,
                                   const math::Vec3* __restrict__ aabb_hi,
                                   const float* __restrict__ shape_table,
@@ -420,57 +422,79 @@ __global__ void EnvAllPairsKernel(const math::Vec3* __restrict__ aabb_lo,
                                   uint32_t* __restrict__ out_pairs,
                                   uint32_t* __restrict__ out_count,
                                   uint32_t* __restrict__ env_status) {
-    const uint32_t env = blockIdx.y;
+    const uint32_t env = Ordered ? blockIdx.x : blockIdx.y;
     const uint32_t N = bodies_per_env;
-    const uint32_t item = blockIdx.x * blockDim.x + threadIdx.x;
-    const uint32_t i = item / N, j = item % N;
-    const uint32_t body0 = env * N;
-    bool emit = false;
-    uint32_t a32 = 0u, b32 = 0u;
-    if (i < j && i < N) {
-        collision::AABB first, second;
-        first.min = aabb_lo[body0 + i];
-        first.max = aabb_hi[body0 + i];
-        second.min = aabb_lo[body0 + j];
-        second.max = aabb_hi[body0 + j];
-        if (Overlaps(first, second)) {
-            a32 = i;
-            b32 = j;
-            const ShapeDev sa = LoadShape(shape_table, a32);
-            const ShapeDev sb = LoadShape(shape_table, b32);
-            const uint64_t key = (static_cast<uint64_t>(a32) << 32) | static_cast<uint64_t>(b32);
-            const bool authored =
-                nkops::AuthoredPairProfile(pair_keys, pair_profiles, pair_count, a32, b32) != ~0u;
-            emit = !(sa.body_id < 0 && sb.body_id < 0) &&
-                   (authored || (collision::ShapeFilterAdmits(sa.contype, sa.conaffinity, sa.group,
-                                                              sb.contype, sb.conaffinity, sb.group) &&
-                                 !(excluded_count > 0u && IsExcluded(excluded, excluded_count, key))));
-        }
-    }
-    const uint32_t lanes = __ballot_sync(~0u, emit);
-    if (lanes == 0u) return;
-    const uint32_t lane = threadIdx.x % 32u;
-    const uint32_t leader = __ffs(lanes) - 1u;
     const uint32_t capacity = min(rigid_slot_cap, max_pairs);
-    uint32_t base = 0u;
-    if (lane == leader) {
-        base = out_count[env];
-        while (base < capacity) {
-            const uint32_t observed = atomicCAS(&out_count[env], base, min(base + __popc(lanes), capacity));
-            if (observed == base) break;
-            base = observed;
+    const uint32_t lane = threadIdx.x % 32u;
+    const uint32_t warp = threadIdx.x / 32u;
+    constexpr uint32_t warps = kBlockSize / 32u;
+    __shared__ uint32_t prefix[warps + 1u];
+    uint32_t carry = 0u;
+    const uint32_t tiles = Ordered ? (N * N + kBlockSize - 1u) / kBlockSize : 1u;
+    for (uint32_t tile = 0u; tile < tiles; ++tile) {
+        const uint32_t item = (Ordered ? tile : blockIdx.x) * kBlockSize + threadIdx.x;
+        const uint32_t i = item / N, j = item % N;
+        const uint32_t body0 = env * N;
+        bool emit = false;
+        uint32_t a32 = 0u, b32 = 0u;
+        if (i < j && i < N) {
+            collision::AABB first, second;
+            first.min = aabb_lo[body0 + i];
+            first.max = aabb_hi[body0 + i];
+            second.min = aabb_lo[body0 + j];
+            second.max = aabb_hi[body0 + j];
+            if (Overlaps(first, second)) {
+                a32 = i;
+                b32 = j;
+                const ShapeDev sa = LoadShape(shape_table, a32);
+                const ShapeDev sb = LoadShape(shape_table, b32);
+                const uint64_t key = (static_cast<uint64_t>(a32) << 32) | static_cast<uint64_t>(b32);
+                const bool authored =
+                    nkops::AuthoredPairProfile(pair_keys, pair_profiles, pair_count, a32, b32) != ~0u;
+                emit = !(sa.body_id < 0 && sb.body_id < 0) &&
+                       (authored || (collision::ShapeFilterAdmits(sa.contype, sa.conaffinity, sa.group,
+                                                                  sb.contype, sb.conaffinity, sb.group) &&
+                                     !(excluded_count > 0u && IsExcluded(excluded, excluded_count, key))));
+            }
+        }
+        const uint32_t lanes = __ballot_sync(~0u, emit);
+        uint32_t base = 0u;
+        if constexpr (Ordered) {
+            if (lane == 0u) prefix[warp + 1u] = __popc(lanes);
+            __syncthreads();
+            if (threadIdx.x == 0u) {
+                prefix[0] = carry;
+#pragma unroll
+                for (uint32_t i = 0u; i < warps; ++i) prefix[i + 1u] += prefix[i];
+            }
+            __syncthreads();
+            base = prefix[warp];
+            carry = prefix[warps];
+            __syncthreads();
+        } else {
+            if (lanes == 0u) return;
+            const uint32_t leader = __ffs(lanes) - 1u;
+            if (lane == leader) {
+                base = out_count[env];
+                while (base < capacity) {
+                    const uint32_t seen = atomicCAS(&out_count[env], base, min(base + __popc(lanes), capacity));
+                    if (seen == base) break;
+                    base = seen;
+                }
+            }
+            base = __shfl_sync(~0u, base, leader);
+        }
+        if (!emit) continue;
+        const uint32_t slot = base + __popc(lanes & ((1u << lane) - 1u));
+        if (slot < capacity) {
+            const size_t at = (static_cast<size_t>(env) * slot_stride + slot) * 2u;
+            out_pairs[at] = a32;
+            out_pairs[at + 1u] = b32;
+        } else if (env_status != nullptr) {
+            atomicOr(&env_status[env], kEnvStatusPairOverflow);
         }
     }
-    base = __shfl_sync(~0u, base, leader);
-    if (!emit) return;
-    const uint32_t slot = base + __popc(lanes & ((1u << lane) - 1u));
-    if (slot < capacity) {
-        const size_t at = (static_cast<size_t>(env) * slot_stride + slot) * 2u;
-        out_pairs[at + 0] = a32;
-        out_pairs[at + 1] = b32;
-    } else if (env_status != nullptr) {
-        atomicOr(&env_status[env], kEnvStatusPairOverflow);
-    }
+    if (Ordered && threadIdx.x == 0u) out_count[env] = min(carry, capacity);
 }
 
 // Snapshot compact rigid slots and sort their global pair identities.
@@ -545,7 +569,7 @@ __global__ void BeginPairQueryKernel(uint32_t* pair_count, uint32_t* env_status,
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     pair_count[i] = 0u;
-    if (env_status != nullptr) env_status[i] &= ~kEnvStatusPairOverflow;
+    if (env_status != nullptr) atomicAnd(env_status + i, ~kEnvStatusPairOverflow);
 }
 
 // --- op entry points ---------------------------------------------------------
@@ -578,7 +602,7 @@ Status OpLbvhBuild(const ModelView& /*model*/, const DataView& data,
     const uint32_t E = p->env_count;
     if (E == 0u || N < 2u) return Status::Ok;  // a <2-body env has no pairs.
     // All-pairs grids read the body AABBs directly; only particle queries still walk the tree.
-    if (!p->tree_queries && uint64_t{N} * N * E <= kAllPairsItems) return Status::Ok;
+    if (!p->tree_queries && (N <= kOrderedBodies || uint64_t{N} * N * E <= kAllPairsItems)) return Status::Ok;
 
     auto* nodes = reinterpret_cast<cg::LbvhNode*>(data.lbvh_nodes);
     // Shared batched env-build over the arena's split lo/hi AABBs. Leaf `.left`
@@ -605,8 +629,10 @@ Status OpLbvhQueryPairs(const ModelView& model, const DataView& data,
                    data.pair_count, data.env_status, E);
     }
     if (N < 2u) return Status::Ok;
-    if (uint64_t{N} * N * E <= kAllPairsItems) {
-        LaunchCuda(EnvAllPairsKernel, dim3((N * N + kBlockSize - 1u) / kBlockSize, E), dim3(kBlockSize), 0u,
+    if (N <= kOrderedBodies || uint64_t{N} * N * E <= kAllPairsItems) {
+        const bool ordered = N <= kOrderedBodies;
+        const dim3 grid = ordered ? dim3(E) : dim3((N * N + kBlockSize - 1u) / kBlockSize, E);
+        LaunchCuda(ordered ? EnvAllPairsKernel<true> : EnvAllPairsKernel<false>, grid, dim3(kBlockSize), 0u,
                    stream, static_cast<const math::Vec3*>(data.body_aabb_lo),
                    static_cast<const math::Vec3*>(data.body_aabb_hi), static_cast<const float*>(model.shape_table),
                    static_cast<const uint64_t*>(model.excluded_pairs),
@@ -614,6 +640,7 @@ Status OpLbvhQueryPairs(const ModelView& model, const DataView& data,
                    static_cast<const uint32_t*>(model.contact_pair_profiles), p->contact_pair_count,
                    N, p->max_contacts_per_env, p->rigid_slot_cap,
                    p->max_pairs, data.candidate_pairs, data.pair_count, data.env_status);
+        if (ordered) return cudaGetLastError() == cudaSuccess ? Status::Ok : Status::Failed;
     } else {
         LaunchCuda(EnvQueryPairsKernel, dim3((N + kBlockSize - 1u) / kBlockSize, E), dim3(kBlockSize), 0u, stream,
                    reinterpret_cast<const cg::LbvhNode*>(data.lbvh_nodes),
