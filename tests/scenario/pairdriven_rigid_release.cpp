@@ -408,8 +408,8 @@ TEST(PairDrivenRigidRelease, IndependentCompliantContactsShareNoStorageCapacity)
             kinetic += 0.5 * mass * (double(velocity[body].z) * velocity[body].z - double(initial) * initial);
             const double half_decay = 0.5 * dt * response_mass * damping / mass;
             const double exact = (initial * (1.0 - half_decay) - dt * spring * start / mass) / (1.0 + half_decay);
-            EXPECT_NEAR(velocity[body].z, exact, phi::kTileVelocityTolerance);
-            tolerance += 2.0e-8 * mass + mass * std::abs(velocity[body].z) * phi::kTileVelocityTolerance;
+            EXPECT_NEAR(velocity[body].z, exact, phi::kDefaultVelocityTolerance);
+            tolerance += 2.0e-8 * mass + mass * std::abs(velocity[body].z) * phi::kDefaultVelocityTolerance;
         }
         const auto value = [&](nk::EnergyColumn column) {
             return ledger[env * nk::kEnergyColumnCount + uint32_t(column)];
@@ -479,10 +479,10 @@ TEST(PairDrivenRigidRelease, CompliantStorageAndDampingUseIndependentPhysicalTer
                         const double half_decay = 0.5 * dt * response_mass * damping / mass;
                         const double exact_velocity = (initial * (1.0 - half_decay) - dt * spring * start / mass) /
                             (1.0 + half_decay);
-                        EXPECT_NEAR(velocity[body].z, exact_velocity, phi::kTileVelocityTolerance);
+                        EXPECT_NEAR(velocity[body].z, exact_velocity, phi::kDefaultVelocityTolerance);
                         // A velocity residual epsilon bounds impulse work error by mass*epsilon*|v1|.
                         const double storage_tolerance = 2.0e-8 * mass +
-                            mass * std::abs(velocity[body].z) * phi::kTileVelocityTolerance;
+                            mass * std::abs(velocity[body].z) * phi::kDefaultVelocityTolerance;
                         EXPECT_NEAR(value(nk::EnergyColumn::ConstraintStorage), stored, storage_tolerance);
                         EXPECT_NEAR(value(nk::EnergyColumn::NormalLoss), loss, 2.0e-8 * mass);
                         const double kinetic = 0.5 * mass * (double(velocity[body].z) * velocity[body].z -

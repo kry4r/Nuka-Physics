@@ -88,7 +88,7 @@ public:
             velocity_tolerance_ = params.velocity_tolerance;
             residual_measured_ = params.measure_contact_residual != 0u;
         }
-        acceptance_velocity_tolerance_ = velocity_tolerance_ > 0.0f ? velocity_tolerance_ : phi::kTileVelocityTolerance;
+        acceptance_velocity_tolerance_ = velocity_tolerance_ > 0.0f ? velocity_tolerance_ : phi::kDefaultVelocityTolerance;
     }
 
     void Observe(nk::World& world, uint32_t step) {
@@ -329,7 +329,7 @@ private:
     }
     uint32_t envs_ = 0u, substeps_ = 0u, coverage_union_ = 0u;
     float velocity_tolerance_ = 0.0f;
-    float acceptance_velocity_tolerance_ = phi::kTileVelocityTolerance;
+    float acceptance_velocity_tolerance_ = phi::kDefaultVelocityTolerance;
     bool residual_measured_ = false, nonfinite_ = false, physics_failure_ = false;
     uint64_t records_ = 0u, covered_energy_ = 0u, unwritten_energy_ = 0u, residual_violations_ = 0u, dat_visits_ = 0u;
     uint64_t unwritten_stages_ = 0u, unwritten_residuals_ = 0u, work_rate_violations_ = 0u;

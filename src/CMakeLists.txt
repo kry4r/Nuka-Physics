@@ -786,6 +786,11 @@ if(CMAKE_CUDA_COMPILER)
         phi/backend_cuda/ops/narrowphase_sdf.cu
         phi/backend_cuda/ops/assemble_rows.cu
         phi/backend_cuda/ops/block_descent.cu
+        phi/backend_cuda/ops/pal_ssn_prepare.cu
+        phi/backend_cuda/ops/pal_ssn_sparse.cu
+        phi/backend_cuda/ops/pal_ssn_resident.cu
+        phi/backend_cuda/ops/pal_ssn_commit.cu
+
         # Particle predict / projection velocity / finalize, aero drag and surface
         # refits: the particle side of the unified row solve.
         phi/backend_cuda/ops/particles.cu
