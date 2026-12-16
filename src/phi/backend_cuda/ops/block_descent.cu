@@ -283,10 +283,10 @@ struct BlockScratch {
     float* penalty;
     Vec3* particle_snapshot;
     Vec3* particle_free;
-    // The sweep path's unextrapolated multipliers, momentum and accumulated restart measure per environment.
+    // The sweep path's unextrapolated multipliers, momentum and per-row restart terms.
     float* dual_base;
     DualMomentum* dual_momentum;
-    double* dual_restart;
+    double* row_restart;
     uint32_t* articulation_roots;
     uint32_t* articulation_dimensions;
     float* articulation_free;
@@ -532,7 +532,7 @@ uint64_t BindScratch(const BlockDescentSolveParams& p, uint32_t* base, BlockScra
     s.dual_base = reinterpret_cast<float*>(take(tile ? 0u : rows));
     s.dual_momentum = reinterpret_cast<DualMomentum*>(take(sweep_envs * sizeof(DualMomentum) / sizeof(uint32_t)));
     at = (at + 1u) & ~uint64_t{1u};
-    s.dual_restart = reinterpret_cast<double*>(take(2u * sweep_envs));
+    s.row_restart = reinterpret_cast<double*>(take(tile ? 0u : 2u * rows));
     s.articulation_roots = take(dofs);
     s.articulation_dimensions = take(p.articulation_count);
     s.articulation_free = reinterpret_cast<float*>(take(dofs));
@@ -743,17 +743,6 @@ __device__ void RaiseWarpResidual(BlockScratch s, uint32_t env, uint32_t kind, u
     const uint32_t peers = __match_any_sync(~0u, env);
     const uint32_t largest = __reduce_max_sync(peers, bits);
     if (env != ~0u && threadIdx.x % warpSize == __ffs(peers) - 1u) RaiseResidual(s, env, kind, largest);
-}
-
-__device__ void RaiseWarpRestart(double* values, uint32_t env, double value) {
-    for (uint32_t pending = __ballot_sync(~0u, env != ~0u); pending != 0u;) {
-        const uint32_t leader = __ffs(pending) - 1u;
-        const uint32_t target = __shfl_sync(~0u, env, leader);
-        const bool same = env == target;
-        const double sum = WarpSum(same ? value : 0.0);
-        if (threadIdx.x % warpSize == leader) atomicAdd(values + target, sum);
-        pending &= ~__ballot_sync(~0u, same);
-    }
 }
 
 // A row's multiplier steps at its dual update in velocity units: the normal (or scalar) step over its residual
@@ -2270,11 +2259,10 @@ __global__ void DescendParticlesKernel(ModelView model, DataView data, BlockDesc
     }
 }
 
-// Commit physical multipliers and reduce their direction test before choosing extrapolation.
+// Commit physical multipliers and record per-row direction terms for deterministic reduction.
 __global__ void DualUpdateKernel(DataView data, BlockDescentSolveParams p, BlockScratch s) {
     const auto* rows = reinterpret_cast<const NkRow*>(data.urows);
     uint32_t env = ~0u, joint = 0u;
-    double restart = 0.0;
     for (uint32_t item = blockIdx.x * blockDim.x + threadIdx.x; item < *s.active_count;
          item += gridDim.x * blockDim.x) {
         const uint32_t slot = s.active_rows[item];
@@ -2293,9 +2281,7 @@ __global__ void DualUpdateKernel(DataView data, BlockDescentSolveParams p, Block
                              t.mu_second, s.contact_relaxation + slot);
         if (row_env != env && env != ~0u) {
             RaiseResidual(s, env, kResidualJoint, joint);
-            atomicAdd(s.dual_restart + env, restart);
             joint = 0u;
-            restart = 0.0;
         }
         env = row_env;
         // Non-contact rows retain their multiplier-step residual.
@@ -2316,7 +2302,7 @@ __global__ void DualUpdateKernel(DataView data, BlockDescentSolveParams p, Block
             ? nk::augmented::ComputeEllipticResponse(t.penalty, t.cone_compliance).residual_scale
             : MultiplierMetric(static_cast<float>(t.response.residual_scale), t.penalty,
                                t.contact, t.mu_first, t.mu_second);
-        if (extrapolate) restart += nk::augmented::MultiplierMomentumRestart(t.dual, next, base, metric);
+        s.row_restart[slot] = extrapolate ? nk::augmented::MultiplierMomentumRestart(t.dual, next, base, metric) : 0.0;
         data.lambda[slot] = next.x;
         if (t.contact) {
             data.lambda[slot + stride] = next.y;
@@ -2324,7 +2310,6 @@ __global__ void DualUpdateKernel(DataView data, BlockDescentSolveParams p, Block
         }
     }
     RaiseWarpResidual(s, env, kResidualJoint, joint);
-    RaiseWarpRestart(s.dual_restart, env, restart);
 }
 
 // Extrapolate after the environment's direction test, then seed rows from committed velocities.
@@ -2368,17 +2353,27 @@ __global__ void StartDualMomentumKernel(BlockDescentSolveParams p, BlockScratch 
     for (uint32_t env = blockIdx.x * blockDim.x + threadIdx.x; env < p.env_count;
          env += gridDim.x * blockDim.x) {
         s.dual_momentum[env] = StartDualMomentum();
-        s.dual_restart[env] = 0.0;
     }
 }
 
-// A running environment's current direction test governs the pending extrapolation.
+// Deterministically reduce per-row restart terms per environment before extrapolation.
 __global__ void AdvanceDualMomentumKernel(DataView data, BlockDescentSolveParams p, BlockScratch s) {
-    for (uint32_t env = blockIdx.x * blockDim.x + threadIdx.x; env < p.env_count;
-         env += gridDim.x * blockDim.x) {
-        if (!EnvRunning(data, env)) continue;
-        AdvanceDualMomentum(s.dual_momentum[env], s.dual_restart[env]);
-        s.dual_restart[env] = 0.0;
+    const uint32_t env = blockIdx.x;
+    if (env >= p.env_count || !EnvRunning(data, env)) return;
+    __shared__ double warp_sums[kThreads / 32u];
+    const size_t base = size_t{env} * p.rows_per_env;
+    double sum = 0.0;
+    for (uint32_t local = threadIdx.x; local < p.rows_per_env; local += blockDim.x) {
+        sum += s.row_restart[base + local];
+        s.row_restart[base + local] = 0.0;
+    }
+    sum = WarpSum(sum);
+    if (threadIdx.x % 32u == 0u) warp_sums[threadIdx.x / 32u] = sum;
+    __syncthreads();
+    if (threadIdx.x == 0u) {
+        double total = 0.0;
+        for (uint32_t w = 0u; w < kThreads / 32u; ++w) total += warp_sums[w];
+        AdvanceDualMomentum(s.dual_momentum[env], total);
     }
 }
 
@@ -3087,6 +3082,7 @@ Status SolveBlockDescent(const ModelView& model, const DataView& data,
     cleared.Fill(s.cache_counts, size_t{s.cache_color_count} * sizeof(uint32_t));
     cleared.Fill(s.contact_relaxation, size_t{s.rows} * sizeof(nk::augmented::ContactRelaxation));
     cleared.Fill(s.active_count, sizeof(uint32_t));
+    cleared.Fill(s.row_restart, size_t{s.rows} * sizeof(double));
     cleared.Fill(s.sweep_state, kSweepStateWords * sizeof(uint32_t));
     cleared.Fill(data.vbd_velocity_sweep_count, size_t{p->env_count} * sizeof(uint32_t));
     cleared.Fill(s.env_residual, size_t{p->env_count} * kResidualClasses * sizeof(uint32_t));
@@ -3286,8 +3282,9 @@ Status SolveBlockDescent(const ModelView& model, const DataView& data,
                 data, *p, s, false, kAllCacheColors) != cudaSuccess) return Status::Failed;
         // The next solve's first sweep recaches every row, so the last sweep's seeds go unread.
         if (LaunchWork(DualUpdateKernel, s.rows, kThreads, stream, data, *p, s) != cudaSuccess ||
-            !stamp(kPhaseMomentum, stream) ||
-            LaunchWork(AdvanceDualMomentumKernel, p->env_count, kThreads, stream, data, *p, s) != cudaSuccess ||
+            !stamp(kPhaseMomentum, stream)) return Status::Failed;
+        LaunchCuda(AdvanceDualMomentumKernel, dim3(p->env_count), dim3(kThreads), 0u, stream, data, *p, s);
+        if (cudaGetLastError() != cudaSuccess ||
             LaunchWork(ExtrapolateDualKernel, s.rows, kThreads, stream, data, *p, s, true) != cudaSuccess)
             return Status::Failed;
         return Status::Ok;

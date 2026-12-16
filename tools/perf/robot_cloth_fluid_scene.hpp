@@ -57,18 +57,19 @@ inline nk::Pipeline::SolverConfig Cfg() {
     return cfg;
 }
 inline cook::VbdCookInput BuildCloth(float cx, float cy, float z, uint32_t nx = kClothNx,
-                                     float spacing_x = kClothSpacing) {
+                                     float spacing_x = kClothSpacing, float spacing_y = kClothSpacing) {
     Require(nx >= 3u && uint64_t{nx} * nx <= std::numeric_limits<uint32_t>::max() / 6u,
             "cloth grid exceeds topology index range");
-    Require(std::isfinite(spacing_x) && spacing_x > 0.0f, "cloth spacing must be positive");
+    Require(std::isfinite(spacing_x) && spacing_x > 0.0f &&
+            std::isfinite(spacing_y) && spacing_y > 0.0f, "cloth spacing must be positive");
     std::vector<Vec3> rest;
     rest.reserve(nx * nx);
-    const float c0 = -0.5f * static_cast<float>(nx - 1u) * kClothSpacing;
+    const float c0 = -0.5f * static_cast<float>(nx - 1u) * spacing_y;
     const float x0 = -0.5f * static_cast<float>(nx - 1u) * spacing_x;
     for (uint32_t j = 0; j < nx; ++j)
         for (uint32_t i = 0; i < nx; ++i)
             rest.push_back(Vec3{cx + x0 + static_cast<float>(i) * spacing_x,
-                                cy + c0 + static_cast<float>(j) * kClothSpacing, z});
+                                cy + c0 + static_cast<float>(j) * spacing_y, z});
     auto idx = [nx](uint32_t i, uint32_t j) { return j * nx + i; };
     std::vector<soft::ClothTriangle> tris;
     for (uint32_t j = 0; j + 1 < nx; ++j)
@@ -243,7 +244,10 @@ inline nk::Model CookPrepared(const PreparedScene& scene, uint32_t envs = 1u,
                               bool patch_present = true, uint32_t cloth_nx = kClothNx,
                               SceneVisuals* visuals = nullptr) {
     nk::Model model = CookRobot(scene.path, true, visuals);
-    auto cloth = BuildCloth(scene.front_centre.x, scene.front_centre.y, scene.cloth_z, cloth_nx);
+    const float span_y = std::abs(scene.front_foot.y) * 2.0f + 4.0f * kClothSpacing;
+    const float spacing_y = std::max(kClothSpacing, span_y / float(cloth_nx - 1u));
+    auto cloth = BuildCloth(scene.front_centre.x, scene.front_centre.y,
+                            scene.cloth_z, cloth_nx, kClothSpacing, spacing_y);
     if (!patch_present)
         for (auto& position : cloth.positions) position.z -= 10.0f;
     cook::CookVbdParticles(model, envs, cloth);

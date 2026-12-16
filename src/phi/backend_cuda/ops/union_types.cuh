@@ -97,13 +97,6 @@ struct PointMassView {
                                        math::Vec3 b, math::Vec3 c, math::Vec3 impulse) const {
         RecordImpulse(kind, index, a * impulse.x + b * impulse.y + c * impulse.z);
     }
-    // Shared scalar batches accumulate before their ordered velocity scatter.
-    __device__ void RecordSharedImpulse(uint32_t kind, uint32_t index, math::Vec3 impulse) const {
-        if (kind != kNkSideParticle || particle_row_impulse == nullptr) return;
-        atomicAdd(&particle_row_impulse[index].x, impulse.x);
-        atomicAdd(&particle_row_impulse[index].y, impulse.y);
-        atomicAdd(&particle_row_impulse[index].z, impulse.z);
-    }
     // u^T W v of one mass term.
     __device__ float Quad(uint32_t kind, uint32_t index, math::Vec3 u, math::Vec3 v) const {
         if (Shaped(kind)) return u.Dot(particle_response[index].Multiply(v));

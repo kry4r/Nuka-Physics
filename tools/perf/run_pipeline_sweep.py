@@ -387,9 +387,9 @@ def main():
         print(json.dumps(receipt), flush=True)
         results.append({"envs": envs, "execution": execution, "process": process, "result": result,
                         "receipt": receipt})
-        if not receipt["acceptance"]["valid"] or (
-                receipt["acceptance"]["physical_acceptance_status"] == "failed" and
-                not args.complete_failing_observations):
+        if (not receipt["acceptance"]["valid"] or
+                receipt["acceptance"]["physical_acceptance_status"] == "failed") and \
+                not args.complete_failing_observations:
             break
     summary = []
     for envs in args.envs:

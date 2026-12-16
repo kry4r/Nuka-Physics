@@ -102,6 +102,8 @@ scope_definitions:
       # physics kernel -- so it must not trip hot_path_cuda_malloc.
       - "src/rt/**/*.cu"
       - "src/rt/**/*.cuh"
+      - "src/phi/backend_cuda/ops/**/*.cu"
+      - "src/phi/backend_cuda/ops/**/*.cuh"
     exclude:
       - "src/**/reference/**"
       - "tests/**"
