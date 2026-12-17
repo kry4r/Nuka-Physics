@@ -21,6 +21,8 @@ namespace aug = nk::augmented;
 namespace vbd = nk::vbd;
 
 constexpr uint32_t kThreads = 128;
+constexpr uint32_t kSparseThreads = 256;
+constexpr uint32_t kStripWarps = 4;
 constexpr uint32_t kRigid = 6;
 constexpr uint32_t kAxes = nk::kMpmStressRowsPerCell;
 constexpr uint32_t kDev = nk::kMpmDeviatorComponents;
@@ -46,16 +48,37 @@ struct Term {
     };
 };
 
-struct Head {
-    uint32_t slot, first, end, axes;
-    float weight, penalty, previous, bias;
-    float normal, tangent, tangent_weight, tangent_penalty;
-    bool fixed;
-    float residual[kAxes], impulse[kAxes], product[kAxes];
-    SymmetricMat3 curvature;
-    float radial[kDev], shear;
-    bool position, curved;
+struct StressHead {
+    float residual[kDev], impulse[kDev], product[kDev], radial[kDev];
+    float shear, compliance;
 };
+
+constexpr uint32_t kHeadContact = 1u << 0;
+constexpr uint32_t kHeadCone = 1u << 1;
+constexpr uint32_t kHeadElliptic = 1u << 2;
+constexpr uint32_t kHeadFixed = 1u << 3;
+constexpr uint32_t kHeadPosition = 1u << 4;
+constexpr uint32_t kHeadCurved = 1u << 5;
+constexpr uint32_t kHeadCached = 1u << 6;
+constexpr uint32_t kHeadPosEligible = 1u << 7;
+constexpr uint32_t kHeadSpeculative = 1u << 8;
+constexpr uint32_t kHeadSpanReady = 1u << 9;
+
+struct Head {
+    uint32_t slot, first;
+    uint16_t count, stride, axes, hflags;
+    float residual[3], impulse[3], product[3];
+    SymmetricMat3 curvature;
+    float weight, penalty, previous, compliance_x;
+    float normal, tangent_penalty, mu, secondary;
+    union {
+        struct { float lower, upper; };
+        struct { float tangent, tangent_weight; };
+    };
+    Vec3 rhs;
+    __device__ uint32_t End() const { return first + count; }
+};
+static_assert(sizeof(Head) == 128);
 
 struct Point {
     Vec3 u, tail, free, force, r, z, d, q, step;
@@ -74,15 +97,41 @@ struct Dense {
     float* mass;
     float* factor;
     float* inertia;
+    float* fixed;
     bool reuse, wide_factor, wide_inertia;
 };
 
-struct Element {
-    vbd::ElementCurvature elastic, damping;
+struct ElementAction {
+    Vec3 v[4];
+};
+
+struct StvkForm {
+    Vec3 f0, f1, normal;
+    float r[4], s[3], mu2, lam, wbar;
+};
+
+struct HingeDiff {
+    Vec3 e, a, b, m1, m2, p;
+    float scale, length, t, c, before;
+    bool had, valid;
+};
+
+struct ElementCold {
+    vbd::ElementCurvature damping;
+    union {
+        vbd::MembraneDifferential stvk_diff;
+        HingeDiff hinge_diff;
+    };
     float scale;
+    float damp_grad_factor;
+    uint8_t damp_mode, pad[3];
+    union {
+        StvkForm stvk;
+        SymmetricMat3 spr;
+        Vec3 wire_d[3];
+    } damp_hot;
     double gradient[4][3];
-    Vec3 action[4];
-    SymmetricMat3 diagonal[4];
+    SymmetricMat3 diagonal[4], damp_diagonal[4];
 };
 
 struct BlockScratch {
@@ -90,9 +139,11 @@ struct BlockScratch {
     uint32_t *counts, *offsets, *incidence, *active_rows, *active_count;
     uint32_t *failure_reasons, *failure_rows, *failure_substeps;
     double* failure_equations;
-    float *penalty, *contact_anchors;
+    float *penalty, *contact_anchors, *prev_delta;
     uint32_t *live, *row_contact, *reverse, *nonzero, *effective, *end, *cursor, *point_ids, *dense_ids, *head_ids;
     Head* heads;
+    StressHead* stress;
+    float* saved;
     Term* terms;
     Environment* env;
     Point* points;
@@ -101,7 +152,16 @@ struct BlockScratch {
     float* mass;
     float* factor;
     float* inertia;
-    Element* elements;
+    ElementAction* element_action;
+    uint2* elem_v;
+    uint8_t* elem_mode;
+    float4 *elem_f0, *elem_f1, *elem_f2, *elem_f3, *elem_f4;
+    float4 *elem_d0, *elem_d1, *elem_d2;
+    vbd::ElementCurvature* element_elastic;
+    ElementCold* elements;
+    Vec3* packed_cols;
+    uint32_t* packed_cursor;
+    uint32_t packed_per_env;
     double* partial;
     void* scan;
     size_t scan_bytes;
@@ -121,11 +181,30 @@ struct System {
     uint32_t* work;
     bool position;
     uint32_t cached_points = 0;
+    uint32_t cached_elem_action_off = 0;
+    uint32_t packed_cols_off = 0;
+    Vec3* packed_cols = nullptr;
+    uint32_t* packed_cursor = nullptr;
+    uint32_t packed_capacity = 0;
+    uint32_t packed_stride = 0;
+    Vec3* strips = nullptr;
+    uint32_t strip_stride = 0;
 
     __device__ Point& PointAt(uint32_t id) const {
         extern __shared__ __align__(8) unsigned char pal_points[];
         if (cached_points) return reinterpret_cast<Point*>(pal_points)[id - blockIdx.x * cached_points];
         return s.points[id];
+    }
+    __device__ ElementAction& ElemActionAt(uint32_t env, uint32_t i) const {
+        extern __shared__ __align__(8) unsigned char pal_points[];
+        if (cached_elem_action_off)
+            return reinterpret_cast<ElementAction*>(pal_points + cached_elem_action_off)[i];
+        return s.element_action[env * vertices.layout.elements + i];
+    }
+    __device__ Vec3* PackedColsPtr() const {
+        extern __shared__ __align__(8) unsigned char pal_points[];
+        if (packed_cols_off) return reinterpret_cast<Vec3*>(pal_points + packed_cols_off);
+        return packed_cols;
     }
     __device__ uint32_t DenseCount() const { return p.total_body_count + p.articulation_count; }
     __device__ uint32_t PointCount() const { return p.total_particle_count + p.total_grid_count; }
@@ -143,15 +222,22 @@ struct System {
         const uint32_t local = point % vertices.layout.particles_per_env - vertices.layout.begin;
         return local < vertices.layout.vertices ? local : ~0u;
     }
+    __device__ uint32_t Vertex(uint32_t env, uint32_t point) const {
+        if (point >= p.total_particle_count || !vertices.layout.vertices) return ~0u;
+        const uint32_t local = point - env * vertices.layout.particles_per_env - vertices.layout.begin;
+        return local < vertices.layout.vertices ? local : ~0u;
+    }
     __device__ uint32_t Axis(const Head& h, uint32_t k) const {
-        return h.slot + k * (h.axes == kAxes ? 1u : rows[h.slot].group_normal_count);
+        return h.slot + k * (h.axes == kAxes ? 1u : h.stride);
     }
     __device__ uint32_t Axes(const Head& h) const { return position ? 1 : h.axes; }
-    __device__ bool Enabled(const Head& h) const { return !position || h.position; }
+    __device__ bool Enabled(const Head& h) const { return !position || (h.hflags & kHeadPosition); }
     __device__ float Rhs(const Head& h, uint32_t k) const {
-        return position ? h.bias : __fmul_rn(rows[Axis(h, k)].rhs, p.dt);
+        if (position) return h.rhs.x;
+        if (k < 3) return (&h.rhs.x)[k];
+        return __fmul_rn(rows[h.slot + k].rhs, p.dt);
     }
-    __device__ float DenseJ(uint32_t owner, uint32_t slot, uint32_t dof) const {
+    __device__ __noinline__ float DenseJ(uint32_t owner, uint32_t slot, uint32_t dof) const {
         const auto& row = rows[slot];
         uint32_t index = owner - p.total_particle_count;
         if (index >= p.total_body_count) {
@@ -181,6 +267,10 @@ struct System {
         }
         return j;
     }
+    __device__ Vec3 ColumnReduced(const Term& t, const Head& h, uint32_t d, uint32_t root) const {
+        if (t.span.strip == 3) return PackedColsPtr()[t.span.stride + (d - t.span.first)];
+        return Column(t, h, root);
+    }
     __device__ void Fail(uint32_t env, uint32_t owner, nk::BlockSolveFailure error, uint32_t row = ~0u) const {
         atomicOr(status + env, kEnvStatusSolverFailure);
         if (owner < s.blocks && atomicCAS(s.failure_reasons + owner, 0u, uint32_t(error)) == 0u) {
@@ -193,6 +283,9 @@ struct System {
 __device__ inline bool Finite(Vec3 v) { return isfinite(v.x) && isfinite(v.y) && isfinite(v.z); }
 __device__ inline double Dot(Vec3 a, Vec3 b) {
     return double(a.x) * b.x + double(a.y) * b.y + double(a.z) * b.z;
+}
+__device__ inline float Dotf(Vec3 a, Vec3 b) {
+    return fmaf(a.x, b.x, fmaf(a.y, b.y, a.z * b.z));
 }
 __device__ inline float MaxAbs(Vec3 x) {
     return fmaxf(fabsf(x.x), fmaxf(fabsf(x.y), fabsf(x.z)));
@@ -207,12 +300,20 @@ __device__ inline Vec3 StressColumn(Vec3 g, uint32_t k) {
     return Load3(j);
 }
 
-__device__ inline Vec3 PointTranspose(const Term& term, uint32_t axes, const float* x) {
-    Vec3 value = term.j[0] * x[0];
-    if (axes == 3) return value + term.j[1] * x[1] + term.j[2] * x[2];
-    if (axes == kAxes)
-        for (uint32_t k = 1; k < kAxes; ++k) value += StressColumn(term.j[0], k) * x[k];
+static __device__ __noinline__ Vec3 PointTransposeStress(const System& a, const Term& term,
+                                                         const Head& h, bool impulse) {
+    Vec3 value = term.j[0] * (impulse ? h.impulse[0] : h.product[0]);
+    const float* dev = impulse ? a.s.stress[h.slot].impulse : a.s.stress[h.slot].product;
+    for (uint32_t k = 0; k < kDev; ++k) value += StressColumn(term.j[0], k + 1) * dev[k];
     return value;
+}
+
+__device__ inline Vec3 PointTransposeHead(const System& a, const Term& term, const Head& h, bool impulse) {
+    const uint32_t axes = a.Axes(h);
+    const float* x = impulse ? h.impulse : h.product;
+    if (axes == 1) return term.j[0] * x[0];
+    if (axes == 3) return term.j[0] * x[0] + term.j[1] * x[1] + term.j[2] * x[2];
+    return PointTransposeStress(a, term, h, impulse);
 }
 
 uint64_t BindScratch(const Params& p, uint32_t* base, BlockScratch* result);

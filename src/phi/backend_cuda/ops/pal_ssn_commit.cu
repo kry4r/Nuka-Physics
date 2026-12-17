@@ -51,7 +51,7 @@ __global__ void PositionHeads(const __grid_constant__ System a, DataView data) {
     const auto& p = a.p;
     for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < *a.s.active_count; i += gridDim.x * blockDim.x) {
         auto& h = a.s.heads[i];
-        for (uint32_t t = h.first; t < h.end; ++t) a.s.live[a.s.terms[t].reverse] = 0;
+        for (uint32_t t = h.first; t < h.End(); ++t) a.s.live[a.s.terms[t].reverse] = 0;
         if (PositionHead(a, data, h)) atomicExch(&a.s.env[h.slot / p.rows_per_env].pushes, 1u);
     }
 }
@@ -74,7 +74,7 @@ __global__ void CommitPoints(const __grid_constant__ System a, DataView data) {
             for (uint32_t q = s.offsets[id]; q < s.offsets[id + 1]; ++q) {
                 const auto& t = s.terms[s.reverse[q]];
                 const auto& h = s.heads[t.head];
-                impulse += PointTranspose(t, h.axes, h.impulse);
+                impulse += PointTransposeHead(a, t, h, true);
             }
             data.particle_row_impulse[i] = impulse;
         }

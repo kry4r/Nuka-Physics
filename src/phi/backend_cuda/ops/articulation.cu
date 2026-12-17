@@ -383,19 +383,19 @@ __device__ void PrepareArticulationKinematics(ArticulationDeviceState state,
     Group::Sync();
 }
 
-__device__ void LinkGravityCompensation(const ArticulationDeviceState& state, const DataView& data,
+__device__ bool LinkGravityCompensation(const ArticulationDeviceState& state, const DataView& data,
     uint32_t link, uint32_t links_per_env, uint32_t bodies_per_env, math::Vec3 gravity, float* force) {
-    Zero6(force);
-    if (links_per_env == 0u || bodies_per_env == 0u) return;
+    if (links_per_env == 0u || bodies_per_env == 0u) return false;
     const uint32_t local_body = state.link_body[link];
-    if (local_body >= bodies_per_env) return;
+    if (local_body >= bodies_per_env) return false;
     const uint32_t body = (link / links_per_env) * bodies_per_env + local_body;
     const float compensation = data.body_gravity_compensation[body];
-    if (compensation == 0.0f) return;
+    if (compensation == 0.0f) return false;
     const auto local = RotateByQuatInverse(state.link_pose[link].rotation, gravity);
     const float acceleration[6] = {0.0f, 0.0f, 0.0f,
         -compensation * local.x, -compensation * local.y, -compensation * local.z};
     Mat66MulVec6(state.link_inertia[link].I, acceleration, force);
+    return true;
 }
 
 __global__ void ProjectGravityCompensationKernel(ArticulationDeviceState state, ModelView model,
@@ -418,8 +418,9 @@ __global__ void ProjectGravityCompensationKernel(ArticulationDeviceState state, 
         state.link_xup[link] = JointTransform(state, link);
         MotionSubspaceForJoint(state.joint_type[link], state.joint_axis[link],
                                state.joint_motion_subspace[link].s);
-        LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env,
-            {p.gravity[0], p.gravity[1], p.gravity[2]}, state.link_bias_force[link].p);
+        if (!LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env,
+            {p.gravity[0], p.gravity[1], p.gravity[2]}, state.link_bias_force[link].p))
+            Zero6(state.link_bias_force[link].p);
     }
     Group::Sync();
     for (uint32_t remaining = tree.max_depth[articulation] + 1u; remaining > 0u; --remaining) {
@@ -534,10 +535,13 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
     const uint32_t stride = p.max_dof;
-    const uint32_t words = stride * (MassWorkStride(stride) + 4u) + p.max_links +
-        (StageLinks ? p.max_links * (sizeof(LinkSpatialTransform) + sizeof(LinkSpatialInertia)) / sizeof(float) : 0u);
+    const uint32_t work_words = stride * MassWorkStride(stride);
+    const uint32_t comp_words = StageLinks ? p.max_links * (sizeof(LinkSpatialInertia) / sizeof(float)) : 0u;
+    const uint32_t xform_words = StageLinks ? p.max_links * (sizeof(LinkSpatialTransform) / sizeof(float)) : 0u;
+    const uint32_t overlay_words = StageLinks ? max(work_words, comp_words) : work_words;
+    const uint32_t words = overlay_words + 4u * stride + p.max_links + xform_words;
     float* const work = shared + (Packed ? threadIdx.x / 32u * words : 0u);
-    float* const velocity = work + size_t{stride} * MassWorkStride(stride);
+    float* const velocity = work + overlay_words;
     float* const acceleration = velocity + stride;
     uint32_t* const dof_link = reinterpret_cast<uint32_t*>(acceleration + stride);
     uint32_t* const dof_component = dof_link + stride;
@@ -548,10 +552,10 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
     float* const bias = data.articulation_bias + size_t{articulation} * stride;
     float* const factor = data.m_factor + size_t{articulation} * stride * stride;
     const math::Vec3 gravity{p.gravity[0], p.gravity[1], p.gravity[2]};
-    // Transforms and composite inertias have no consumers outside the tree solve.
+    // Transforms stay live across the solve; composite inertia shares SMEM with the later mass factor.
     auto* transforms = StageLinks ? reinterpret_cast<LinkSpatialTransform*>(link_dof + p.max_links) :
                                   state.link_xup + offset;
-    auto* composite = StageLinks ? reinterpret_cast<LinkSpatialInertia*>(transforms + p.max_links) :
+    auto* composite = StageLinks ? reinterpret_cast<LinkSpatialInertia*>(work) :
         reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia) + offset;
     PrepareArticulationKinematics<Packed>(state, data.link_wrench, p.apply_link_wrench, tree, transforms);
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
@@ -581,8 +585,9 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
         float force[6];
         Mat66MulVec6(state.link_inertia[link].I, state.link_acceleration[link].a, force);
         Add6InPlace(state.link_bias_force[link].p, force);
-        LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env, gravity, force);
-        for (uint32_t c = 0u; c < 6u; ++c) state.link_bias_force[link].p[c] -= force[c];
+        if (LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env, gravity, force)) {
+            for (uint32_t c = 0u; c < 6u; ++c) state.link_bias_force[link].p[c] -= force[c];
+        }
     }
     Group::Sync();
     for (uint32_t remaining = tree.max_depth[articulation] + 1u; remaining > 0u; --remaining) {
@@ -1714,9 +1719,12 @@ Status OpArticulationDynamics(const ModelView& model, const DataView& data,
     if (p.max_links == 0u) p.max_links = p.links_per_env ? p.links_per_env : p.total_link_count;
     if (p.articulation_count == 0u || p.total_link_count == 0u) return Status::Ok;
     const auto state = MakeArticulationDeviceState(model, data, p.total_link_count, p.articulation_count);
-    const size_t bytes = MassWorkBytes(p.max_dof, 2u, 2u * p.max_dof + p.max_links);
+    const size_t work_bytes = size_t{p.max_dof} * MassWorkStride(p.max_dof) * sizeof(float);
+    const size_t base_bytes = (4u * size_t{p.max_dof} + p.max_links) * sizeof(float);
+    const size_t bytes = work_bytes + base_bytes;
     constexpr size_t group_budget = 48u * 1024u / kTreesPerBlock;
-    const size_t staged = bytes + p.max_links * (sizeof(LinkSpatialTransform) + sizeof(LinkSpatialInertia));
+    const size_t staged = std::max(work_bytes, size_t{p.max_links} * sizeof(LinkSpatialInertia)) +
+        base_bytes + size_t{p.max_links} * sizeof(LinkSpatialTransform);
     const bool packed = p.max_dof <= 32u && bytes <= group_budget;
     const bool stage_links = packed && staged <= group_budget;
     auto kernel = ArticulationDynamicsKernel<64u>;

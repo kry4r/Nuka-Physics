@@ -362,22 +362,19 @@ __device__ inline void WarpMassSolve(const float* mass, float* factor, float* wo
             }
         }
     }
-    if (lane < n) rhs[lane] = value / diagonal;
+    float x = lane < n ? value / diagonal : 0.0f;
     __syncwarp();
     if (!reuse) {
         for (uint32_t i = 0u; i < stride; ++i)
             if (lane <= i) factor[i * stride + lane] =
                 i < n ? work[i * ld + lane] : (i == lane ? 1.0e-6f : 0.0f);
     }
-    if (lane == 0u) {
-        for (uint32_t end = n; end > 0u; --end) {
-            const uint32_t i = end - 1u;
-            float sum = rhs[i];
-#pragma unroll 8
-            for (uint32_t j = i + 1u; j < n; ++j) sum -= work[j * ld + i] * rhs[j];
-            rhs[i] = sum;
-        }
+    for (uint32_t end = n; end > 0u; --end) {
+        const uint32_t k = end - 1u;
+        const float solved = __shfl_sync(~0u, x, k);
+        if (lane < k) x -= work[k * ld + lane] * solved;
     }
+    if (lane < n) rhs[lane] = x;
     __syncwarp();
 }
 

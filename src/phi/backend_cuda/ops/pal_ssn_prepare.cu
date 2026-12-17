@@ -86,10 +86,11 @@ __global__ void CountTerms(const __grid_constant__ System a, PointMassView point
             Head& h = s.heads[id];
             h.slot = s.active_rows[id];
             h.first = uint32_t(env * a.p.incidence_per_env) + total + offset;
-            h.end = h.first + count;
+            h.count = uint16_t(count);
             const uint32_t mask = a.rows[h.slot].flags;
-            h.axes = mask & flags::kMaterialBlock ? kAxes : mask & flags::kBlockNormal ? 3 : 1;
-            h.position = false;
+            h.axes = uint16_t(mask & flags::kMaterialBlock ? kAxes : mask & flags::kBlockNormal ? 3 : 1);
+            h.stride = uint16_t(a.rows[h.slot].group_normal_count);
+            h.hflags = 0;
             s.head_ids[id] = id;
             if (a.Axis(h, h.axes - 1) >= (env + 1) * a.p.rows_per_env)
                 a.Fail(env, ~0u, nk::BlockSolveFailure::InvalidRow, h.slot);
@@ -235,7 +236,7 @@ __global__ void InitializeDense(const __grid_constant__ System a, ArticulationDe
 
 __device__ bool Incident(const BlockScratch& s, uint32_t owner) {
     for (uint32_t i = s.offsets[owner]; i < s.offsets[owner + 1]; ++i)
-        if (s.heads[s.terms[s.reverse[i]].head].position) return true;
+        if (s.heads[s.terms[s.reverse[i]].head].hflags & kHeadPosition) return true;
     return false;
 }
 
@@ -274,7 +275,7 @@ __global__ void CompactOwners(const __grid_constant__ System a) {
                 }
             } else if (j < count) {
                 id = e.first + j;
-                keep = s.heads[id].position;
+                keep = (s.heads[id].hflags & kHeadPosition) != 0;
             }
             Scan(storage).ExclusiveSum(uint32_t(keep), prefix, sum);
             __syncthreads();
@@ -319,6 +320,7 @@ uint64_t BindScratch(const Params& p, uint32_t* base, BlockScratch* result) {
         words = CheckedAdd(words, CheckedProduct({count, sizeof(T) / 4}));
     };
     take(s.penalty, rows);
+    take(s.prev_delta, rows);
     take(s.contact_anchors, p.contact_anchors
          ? uint64_t{p.env_count} * p.contact_slots_per_env * nk::kPairDrivenPtsPerSlot * kContactAnchorFloats : 0);
     take(s.row_contact, p.position_iterations ? rows : 0);
@@ -332,6 +334,8 @@ uint64_t BindScratch(const Params& p, uint32_t* base, BlockScratch* result) {
     take(s.dense_ids, dense);
     take(s.head_ids, rows);
     take(s.heads, rows);
+    take(s.stress, p.material_cells_per_env ? rows : 0);
+    take(s.saved, p.measure_contact_residual && p.position_iterations ? rows * 6 : 0);
     take(s.terms, layout.incidence_capacity);
     take(s.env, p.env_count);
     take(s.points, points);
@@ -344,7 +348,32 @@ uint64_t BindScratch(const Params& p, uint32_t* base, BlockScratch* result) {
     const auto coordinates = uint64_t{p.total_body_count} * kRigid + uint64_t{p.articulation_count} * p.max_dof;
     take(s.factor, matrices + coordinates);
     take(s.inertia, matrices + coordinates);
-    take(s.elements, uint64_t{p.vertex_blocks.elements} * p.env_count);
+    const uint64_t elem_count = uint64_t{p.vertex_blocks.elements} * p.env_count;
+    take(s.element_action, elem_count);
+    auto take16 = [&](auto*& ptr, uint64_t count) {
+        using T = std::remove_pointer_t<std::remove_reference_t<decltype(ptr)>>;
+        words = CheckedAlignUp(words, 4);
+        ptr = reinterpret_cast<T*>(at(words));
+        words = CheckedAdd(words, CheckedProduct({count, sizeof(T) / 4}));
+    };
+    take(s.elem_v, elem_count);
+    words = CheckedAlignUp(words, 4);
+    s.elem_mode = reinterpret_cast<uint8_t*>(at(words));
+    words = CheckedAdd(words, (elem_count + 3u) / 4u);
+    take16(s.elem_f0, elem_count);
+    take16(s.elem_f1, elem_count);
+    take16(s.elem_f2, elem_count);
+    take16(s.elem_f3, elem_count);
+    take16(s.elem_f4, elem_count);
+    take16(s.elem_d0, elem_count);
+    take16(s.elem_d1, elem_count);
+    take16(s.elem_d2, elem_count);
+    take(s.element_elastic, elem_count);
+    take(s.elements, elem_count);
+    const bool sparse_packed = (p.total_particle_count || p.total_grid_count) && p.articulation_count > 0;
+    s.packed_per_env = sparse_packed ? 64u * p.max_dof : 0u;
+    take(s.packed_cols, sparse_packed ? uint64_t{s.packed_per_env} * p.env_count : 0u);
+    take(s.packed_cursor, sparse_packed ? uint64_t{p.env_count} : 0u);
     take(s.partial, 2 * std::max<uint64_t>(1, (std::max({points, rows, dense, uint64_t{p.vertex_blocks.elements}}) +
         kThreads - 1) / kThreads));
     size_t select = 0, scan = 0;

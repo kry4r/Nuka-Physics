@@ -428,7 +428,7 @@ __device__ inline void StoreCompliantSpring(float* storage, uint32_t rs, float s
 
 // Each candidate slot emits its manifold rows using ComputeCompliantRow.
 // The tangent basis and collidable sides are shared with warm-start persistence.
-__global__ void EmitPairDrivenRowsKernel(
+__global__ void __launch_bounds__(kContactRowsBlock, 4) EmitPairDrivenRowsKernel(
     const uint32_t* __restrict__ ucontact_count,
     const uint32_t* __restrict__ row_ranges,
     const math::Vec3* __restrict__ ucontact_point,
@@ -832,10 +832,12 @@ __device__ inline void CountJointRow(uint32_t* row_count, uint32_t env) {
 }
 
 // Fixed slots keep their unit columns until reset or a law change. Mimic folding always needs fresh columns.
-__device__ inline void PublishJointRow(const NkRow& row, uint32_t slot, uint32_t dof, float sign,
+__device__ inline void PublishJointRow(NkRow row, uint32_t slot, uint32_t dof, float sign,
                                        NkRow* rows, float* jacobian, uint32_t stride,
                                        uint32_t* link_a, uint32_t* link_b, bool mimic,
                                        const ArticulationDeviceState& state, uint32_t link) {
+    if (row.flags != 0u && !mimic) row.flags |= nk::nk_row_flags::kUnitArticColumn;
+    if (row.flags == 0u) row.a.index = kInvalidLink;
     NkRow& previous = rows[slot];
     const bool unchanged = previous.flags == row.flags &&
         (row.flags != 0u ? previous.group_first == slot && previous.a.index == row.a.index
@@ -843,6 +845,10 @@ __device__ inline void PublishJointRow(const NkRow& row, uint32_t slot, uint32_t
     if (!unchanged || mimic) {
         if (row.flags != 0u && dof == kInvalidLink)
             dof = LocalDofIndexDevice(state, state.articulation_link_offset[row.a.index], link);
+        if (row.flags != 0u && !mimic) {
+            row.a.jang.x = sign;
+            row.a.jang.y = static_cast<float>(dof);
+        }
         float* column = jacobian + size_t{slot} * stride;
         for (uint32_t i = 0u; i < stride; ++i) column[i] = i == dof ? sign : 0.0f;
     }

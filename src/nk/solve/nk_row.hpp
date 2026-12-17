@@ -53,6 +53,7 @@ inline constexpr uint32_t kMaterialBlock = 1u << 9;
 inline constexpr uint32_t kVertexBlock = 1u << 10;
 inline constexpr uint32_t kMuJoCo = 1u << 11;
 inline constexpr uint32_t kPyramidal = 1u << 12;
+inline constexpr uint32_t kUnitArticColumn = 1u << 13;
 }  // namespace nk_row_flags
 
 // Rigid points reserve four scalar edges; elliptic contacts occupy the first three axes.
