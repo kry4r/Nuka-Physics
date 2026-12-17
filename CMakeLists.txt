@@ -162,8 +162,9 @@ add_custom_target(nuka_codegen ALL
 
 add_custom_target(nuka_run_lint
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/lint/physics_smell.py
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/lint/check_backend_boundary.py
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    COMMENT "Running physics-smell lint"
+    COMMENT "Running physics-smell and backend-boundary lint"
 )
 
 # ---------------------------------------------------------------------------

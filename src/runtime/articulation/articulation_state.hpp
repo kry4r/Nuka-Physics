@@ -1,17 +1,11 @@
 #pragma once
-// ---------------------------------------------------------------------------
-// nuka::runtime::articulation -- CUDA-resident Featherstone state layout
-// ---------------------------------------------------------------------------
+// Host-cooked articulation state and view helpers.
 
 #include "math/transform.hpp"
 #include "math/vec3.hpp"
-#include "nk/model/generated/views.hpp"  // phi::ModelView/DataView (M3b nk seam)
-#include "phi/buffer.hpp"                 // phi v2 opaque Buffer* + free-fn wrappers
+#include "nk/model/generated/views.hpp"
 #include "phi/articulation_contract.hpp"
-#include "phi/scoped_device_guard.hpp"
 #include "scene/canonical_types.hpp"
-
-#include <cuda_runtime.h>  // cudaStream_t
 #include "scene/cooked_blob.hpp"
 
 #include <cstdint>
@@ -37,7 +31,6 @@ struct LinkSpatialTransform {
     float X[36] = {};
 };
 
-
 struct LinkBiasForce {
     float p[6] = {};
 };
@@ -57,9 +50,7 @@ struct ArticulationDeviceState {
     math::Transform* link_pose = nullptr;
     math::Transform* link_local_pose = nullptr;
     math::Transform* link_inertial_frame = nullptr;
-    // T8a: LIVE per-articulation root (base) world pose. Sized articulation_count.
-    // For a FloatingBase root this is integrated every step and seeds the FK root;
-    // for a fixed/kinematic root it is never read or written (cook pose is used).
+    // Live per-articulation root world pose for floating-base articulations.
     math::Transform* base_pose = nullptr;
     float* q = nullptr;
     float* qdot = nullptr;
@@ -111,7 +102,6 @@ struct ArticulationHostState {
     std::vector<math::Transform> link_pose;
     std::vector<math::Transform> link_local_pose;
     std::vector<math::Transform> link_inertial_frame;
-    // T8a: live per-articulation base pose (size == ArticulationCount()).
     std::vector<math::Transform> base_pose;
     std::vector<float> q;
     std::vector<float> qdot;
@@ -140,49 +130,6 @@ struct ArticulationHostState {
     }
 };
 
-struct ArticulationDeviceBuffers {
-    phi::Buffer* link_inertia = nullptr;
-    phi::Buffer* link_velocity = nullptr;
-    phi::Buffer* link_acceleration = nullptr;
-    phi::Buffer* link_xup = nullptr;
-    phi::Buffer* link_velocity_bias = nullptr;
-    phi::Buffer* link_bias_force = nullptr;
-    phi::Buffer* joint_motion_subspace = nullptr;
-    phi::Buffer* link_pose = nullptr;
-    phi::Buffer* link_local_pose = nullptr;
-    phi::Buffer* link_inertial_frame = nullptr;
-    phi::Buffer* base_pose = nullptr;  // T8a: live root pose, per articulation.
-    phi::Buffer* q = nullptr;
-    phi::Buffer* qdot = nullptr;
-    phi::Buffer* qddot = nullptr;
-    phi::Buffer* tau = nullptr;
-    phi::Buffer* joint_damping = nullptr;
-    phi::Buffer* joint_armature = nullptr;
-    phi::Buffer* joint_axis = nullptr;
-    phi::Buffer* parent_offset = nullptr;
-    phi::Buffer* joint_type = nullptr;
-    phi::Buffer* parent_link = nullptr;
-    phi::Buffer* link_body = nullptr;
-    phi::Buffer* link_to_articulation = nullptr;
-    phi::Buffer* articulation_link_count = nullptr;
-    phi::Buffer* articulation_link_offset = nullptr;
-    uint32_t total_link_count = 0;
-    uint32_t articulation_count = 0;
-
-    ArticulationDeviceBuffers() = default;
-    // Owns every non-null Buffer* (v2 BufferFree on teardown). Was move-only under
-    // the legacy RAII Buffer; preserve move-only by stealing + nulling.
-    ~ArticulationDeviceBuffers();
-    ArticulationDeviceBuffers(ArticulationDeviceBuffers&&) noexcept;
-    ArticulationDeviceBuffers& operator=(ArticulationDeviceBuffers&&) noexcept;
-    ArticulationDeviceBuffers(const ArticulationDeviceBuffers&) = delete;
-    ArticulationDeviceBuffers& operator=(const ArticulationDeviceBuffers&) = delete;
-
-    ArticulationDeviceState View();
-    ArticulationDeviceState View() const;
-    bool Empty() const;
-};
-
 LinkSpatialInertia MakeDiagonalSpatialInertia(float mass, math::Vec3 diagonal_inertia);
 LinkSpatialInertia MakeSpatialInertia(float mass,
                                       math::Vec3 diagonal_inertia,
@@ -190,18 +137,6 @@ LinkSpatialInertia MakeSpatialInertia(float mass,
 ArticulationHostState BuildArticulationHostState(
     const std::vector<ArticulationCookedTopology>& topologies,
     const scene::CookedBodyTable& bodies);
-// Tiles one cooked host state into `env_count` independent copies. Replica e's
-// links/DOFs are appended after replica e-1's (deterministic order), so the
-// existing per-articulation Featherstone ABA kernels step all replicas in
-// parallel. See the implementation for the local-vs-global index reasoning.
-ArticulationHostState ReplicateArticulationHostState(const ArticulationHostState& base,
-                                                     uint32_t env_count);
-ArticulationDeviceBuffers UploadArticulationState(cudaStream_t stream, int device_id,
-                                                  const ArticulationHostState& host_state);
-ArticulationDeviceBuffers UploadArticulationState(const ArticulationHostState& host_state);
-void DownloadArticulationState(const ArticulationDeviceBuffers& device_state,
-                               ArticulationHostState* host_state);
-
 ArticulationDeviceState MakeArticulationDeviceStateFromViews(
     const phi::ModelView& model_view, const phi::DataView& data_view,
     uint32_t total_link_count, uint32_t articulation_count);

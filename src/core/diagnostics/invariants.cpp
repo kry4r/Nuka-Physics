@@ -4,8 +4,8 @@
 
 #include "core/diagnostics/invariants.hpp"
 
-#include "runtime/physics_world.hpp"
 #include "runtime/step_options.hpp"
+#include "runtime/world_builder.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -217,19 +217,6 @@ InvariantSampler::InvariantSampler(const InvariantConfig& cfg) : cfg_(cfg) {
     if (cfg_.sample_every_steps == 0u) {
         cfg_.sample_every_steps = 1u;
     }
-}
-
-void InvariantSampler::Sample(cudaStream_t,
-                              const runtime::PhysicsWorld& world,
-                              uint32_t step_index,
-                              std::vector<InvariantSample>* out_violations) {
-    const InvariantWorldView view{
-        &world.runtime_world.template_view,
-        &world.runtime_world.instance,
-        nullptr,
-        {0.0f, -9.81f, 0.0f}
-    };
-    Sample(view, step_index, out_violations);
 }
 
 void InvariantSampler::Sample(const InvariantWorldView& view,

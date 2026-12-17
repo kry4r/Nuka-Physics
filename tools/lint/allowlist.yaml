@@ -1,161 +1,104 @@
-# Existing exceptions are temporary migration debt, not precedent for new code.
-# Each entry documents why Phase 1 can enforce the guardrail without rewriting
-# legacy physics kernels before the CSR row migration phases.
+# Explicit integer-atomic and diagnostic-only exceptions under physics_path.
 allowlist:
-  - path: src/solver/gpu/cuda_constraint_solver.cu
-    pattern: float_atomic_add
-    match: "atomicAdd(block_count, 1u)"
-    reason: "Legacy uint32 block compaction counter; not a float accumulation path."
-
-  # --- v0.7 p04 LBVH broadphase: all atomics here are uint32 (NOT float). The
-  # no-float-atomic ban regex is type-agnostic, so these legitimate integer
-  # counters need explicit allowlist entries. The float_atomic_add ban itself is
-  # WHY p04 added the src/collision/** glob -- it must still catch any future
-  # FLOAT atomicAdd in this path; these entries only excuse the integer ones.
+  # Integer counters in GPU collision broadphase and candidate-query helpers.
   - path: src/collision/gpu/broadphase.cu
     pattern: float_atomic_add
     match: "atomicAdd(pair_count, 1u)"
-    reason: "Pre-existing SAP uint32 active-pair counter; surfaced by the p04 src/collision/** glob. Integer, not float."
+    reason: "SAP uint32 active-pair counter; integer, not float."
 
   - path: src/collision/broadphase_lbvh.cu
     pattern: float_atomic_add
     match: "atomicAdd(&visit[node], 1u)"
-    reason: "LBVH bottom-up AABB propagation visit-counter (uint32). Firing order does not affect the order-independent fminf/fmaxf merge result (D1); fenced for visibility. Not a float accumulation."
+    reason: "LBVH bottom-up AABB propagation uint32 visit counter; order-independent merge."
 
   - path: src/collision/lbvh_refit.cu
     pattern: float_atomic_add
     match: "atomicAdd(&visit[node], 1u)"
-    reason: "LBVH refit visit-counter (uint32), identical scheme to the build's propagation. Not a float accumulation."
+    reason: "LBVH refit uint32 visit counter; order-independent merge."
 
   - path: src/collision/lbvh_batched.cuh
     pattern: float_atomic_add
     match: "atomicAdd(&visit[vbase + node], 1u)"
-    reason: "Batched LBVH bottom-up AABB propagation visit-counter (uint32, per-env vbase offset). Order-independent fminf/fmaxf merge, fenced for visibility; same scheme as broadphase_lbvh.cu/lbvh_refit.cu. Not a float accumulation."
+    reason: "Batched LBVH bottom-up AABB propagation uint32 visit counter; order-independent merge."
 
   - path: src/collision/lbvh_traversal.cuh
     pattern: float_atomic_add
     match: "atomicAdd(out_pair_count, 1u)"
-    reason: "LBVH overlap-query compact-pair append index (uint32). Emit order is nondeterministic but the compact list is stable-sorted before consumption (D1). Not a float accumulation."
+    reason: "LBVH overlap-query uint32 append counter; output list is stable-sorted before use."
 
-  # --- v0.7 p05 particle grid + cross-system query: both atomics are uint32
-  # TRUNCATION counters (count of particles whose neighbor/candidate list hit the
-  # 16-cap), NOT float accumulation. The COUNT is order-independent (D1); the
-  # per-particle lists themselves use no append atomic (private CSR slices). Same
-  # rationale + same src/collision/** glob as the p04 LBVH entries above.
   - path: src/collision/particle_uniform_grid.cu
     pattern: float_atomic_add
     match: "atomicAdd(out_truncated_count, 1u)"
-    reason: "Particle-grid neighbor-cap truncation counter (uint32). Order-independent count; neighbor lists use private CSR slices, no append atomic. Not a float accumulation."
+    reason: "Particle-grid uint32 truncation counter; order-independent count."
 
   - path: src/collision/cross_system_query.cu
     pattern: float_atomic_add
     match: "atomicAdd(out_truncated, 1u)"
-    reason: "Cross-system candidate-cap truncation counter (uint32). Order-independent count; candidate lists use private CSR slices, no append atomic. Not a float accumulation."
+    reason: "Cross-system uint32 truncation counter; order-independent count."
 
-  # --- CUDA op kernels under src/phi/backend_cuda/ops/: verified uint32/uint64
-  # integer counters, barrier counts, and diagnostic-only energy ledger probes.
+  # Integer counters and diagnostic-only energy ledger probes in CUDA backend ops.
   - path: src/phi/backend_cuda/ops/assemble_rows.cu
     pattern: float_atomic_add
     match: "atomicAdd(&row_count[env]"
-    reason: "Integer row counter (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/assemble_rows.cu
-    pattern: float_atomic_add
-    match: "atomicAdd(row_count + env"
-    reason: "Integer row counter (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent.cu
-    pattern: float_atomic_add
-    match: "atomicAdd(s."
-    reason: "Integer incidence/active/segment counter (uint32) sorted canonically before consumption. Not a float accumulation."
+    reason: "Integer row counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/block_descent.cu
     pattern: float_atomic_add
     match: "atomicAdd(data.contact_solve_counts"
-    reason: "Integer diagnostic counter (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent_grid.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(s.grid_active_count"
-    reason: "Integer active grid-node counter (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent_multilevel.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(&s.multilevel[env].done"
-    reason: "Integer CTA arrival barrier counter (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent_multilevel.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(entries + at[k], static_cast<unsigned long long>"
-    reason: "Deterministic fixed-point unsigned long long accumulation (exact integer addition)."
-
-  - path: src/phi/backend_cuda/ops/block_descent_tile.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(words"
-    reason: "Integer tile group barrier counter (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent_tile.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(cursor"
-    reason: "Integer tile incidence cursor (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent_tile.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(c.color_end"
-    reason: "Integer tile color count (uint32). Not a float accumulation."
-
-  - path: src/phi/backend_cuda/ops/block_descent_tile.cuh
-    pattern: float_atomic_add
-    match: "atomicAdd(s.tile_next"
-    reason: "Integer work-stealing environment ticket (uint32). Not a float accumulation."
+    reason: "Integer diagnostic counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/contact_cache.cuh
     pattern: float_atomic_add
     match: "atomicAdd(counts"
-    reason: "Integer contact cache match counter (uint32). Not a float accumulation."
+    reason: "Integer contact cache match counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/mpm_contacts.cuh
     pattern: float_atomic_add
     match: "atomicAdd(cache.count"
-    reason: "Integer contact candidate slot reservation (uint32). Not a float accumulation."
+    reason: "Integer contact candidate slot reservation (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/narrowphase_body_particle.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
-    reason: "Integer emitted contact counter (uint32). Not a float accumulation."
+    reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/narrowphase_heightfield.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
-    reason: "Integer emitted contact counter (uint32). Not a float accumulation."
+    reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/narrowphase_prims.cu
     pattern: float_atomic_add
     match: "atomicAdd(&mesh_"
-    reason: "Integer mesh route pair counter (uint32). Not a float accumulation."
+    reason: "Integer mesh route pair counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/narrowphase_prims.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
-    reason: "Integer emitted contact counter (uint32). Not a float accumulation."
+    reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/narrowphase_sdf.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
-    reason: "Integer emitted contact counter (uint32). Not a float accumulation."
+    reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/ogc_detect.cu
     pattern: float_atomic_add
     match: "atomicAdd(data.contact_count"
-    reason: "Integer contact counter (uint32). Not a float accumulation."
+    reason: "Integer contact counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/ogc_mesh.cuh
     pattern: float_atomic_add
     match: "atomicAdd(data."
-    reason: "Integer OGC contact counter (uint32). Not a float accumulation."
+    reason: "Integer OGC contact counter (uint32); not a float accumulation."
 
   - path: src/phi/backend_cuda/ops/energy_ledger.cu
     pattern: float_atomic_add
     match: "atomicAdd("
     reason: "Demand-driven diagnostic energy ledger readout only; never feeds back into physics state."
 
+  # Internal C++ helper throws strictly caught at every extern \"C\" entry point in sensor.cpp.
+  - path: src/c_abi/sensor.cpp
+    pattern: exception_across_c_abi
+    match: "throw "
+    reason: "Internal helper throws are caught by try/catch blocks in all extern C entry points."

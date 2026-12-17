@@ -5,8 +5,6 @@
 
 #include "math/vec3.hpp"
 
-#include <cuda_runtime.h>  // cudaStream_t
-
 #include <cstdint>
 #include <vector>
 
@@ -73,10 +71,6 @@ class InvariantSampler {
 public:
     explicit InvariantSampler(const InvariantConfig& cfg);
 
-    void Sample(cudaStream_t stream,
-                const runtime::PhysicsWorld& world,
-                uint32_t step_index,
-                std::vector<InvariantSample>* out_violations);
     void Sample(const InvariantWorldView& view,
                 uint32_t step_index,
                 std::vector<InvariantSample>* out_violations);

@@ -1,32 +1,31 @@
-# Physics-Smell Lint
+# Physics-Smell and Backend-Boundary Lint
 
-`tools/lint/physics_smell.py` enforces the CUDA physics guardrails from the
-v0.1 master plan. It scans scoped source files for deterministic-physics and
-ABI hazards before they become silent simulation debt.
+`tools/lint/physics_smell.py` enforces CUDA determinism and ABI guardrails,
+and `tools/lint/check_backend_boundary.py` prevents new CUDA header leaks
+outside `src/phi/backend_cuda/`.
 
 ## What It Blocks
 
-The current pattern set lives in `tools/lint/banned_patterns.yaml`:
+The pattern set lives in `tools/lint/banned_patterns.yaml`:
 
-- `float_atomic_add`: `atomicAdd` in CUDA physics paths. Float atomics break the
-  D1 strong determinism contract; legacy integer counters are explicitly
-  allowlisted until the CSR row migration removes them.
-- `hot_path_cuda_malloc`: `cudaMalloc` or `cudaMallocAsync` inside hot solver,
-  constraint, or runtime GPU paths.
-- `shared_mem_cross_row_class`: shared-memory dispatches marked as spanning
-  multiple row classes.
+- `float_atomic_add`: `atomicAdd` in CUDA physics and backend paths.
+- `hot_path_cuda_malloc`: `cudaMalloc` or `cudaMallocAsync` inside per-step kernels.
+- `shared_mem_cross_row_class`: shared-memory dispatches spanning multiple row classes.
 - `exception_across_c_abi`: `throw` in C ABI implementation files.
-- `stl_in_public_header`: STL containers or strings in public wrapper headers.
+- `stl_in_public_header`: STL containers or strings in public core wrapper headers
+  (`src/include/nuka/editor/plugin.hpp` is excluded as an in-TU C++ wrapper over the C plugin ABI).
 - `generated_do_not_edit_header`: generated codegen outputs under
   `src/codegen/generated/` must start with `// GENERATED — DO NOT EDIT`.
+- `backend_boundary`: `check_backend_boundary.py` blocks untracked `#include <cuda_runtime...>`
+  and `#include "phi/backend_cuda..."` outside `src/phi/backend_cuda/` and `tests/`.
 
 ## Usage
 
 ```bash
-python tools/lint/physics_smell.py
-python tools/lint/physics_smell.py --pattern float_atomic_add
-python tools/lint/physics_smell.py --files src/solver/gpu/cuda_constraint_solver.cu
-python tools/lint/physics_smell.py --fix-allowlist
+python3 tools/lint/physics_smell.py
+python3 tools/lint/physics_smell.py --pattern float_atomic_add
+python3 tools/lint/check_backend_boundary.py
+python3 tools/lint/check_backend_boundary.py --check-stale
 ```
 
 Violations print in compiler style:

@@ -48,6 +48,9 @@ add_library(nuka_cooker STATIC
     import/cooker/convex_cover.cpp
     import/cooker/sparse_sdf_cooker.cpp
     import/cooker/sdf_bake_backend.cpp
+    import/cooker/particle_volume_cooker.cpp
+    runtime/soft/cloth_topology.cpp
+    runtime/soft/tetmesh_topology.cpp
 )
 set_target_properties(nuka_cooker PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -65,6 +68,7 @@ target_include_directories(nuka_cooker
 
 target_link_libraries(nuka_cooker
     PUBLIC
+        nuka_math
         nuka_vhacd
         nuka_sha256
 )
@@ -599,6 +603,7 @@ add_library(nuka_articulation STATIC
     runtime/articulation/joint_constraints.cpp
 )
 set_target_properties(nuka_articulation PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_dependencies(nuka_articulation nuka_codegen)
 
 target_include_directories(nuka_articulation
     PUBLIC
@@ -609,12 +614,6 @@ target_link_libraries(nuka_articulation
     PUBLIC
         nuka_constraint
         nuka_scene
-        # M11 buffer sweep: articulation_state.cpp's UploadArticulationState now
-        # allocates phi v2 Buffer* from the device-level DEFAULT type, so it needs
-        # phi v2's InitBestDevice / DeviceBufferType / Buffer wrappers (registry +
-        # cuda backend). PUBLIC so every consumer (test exes, runtime libs) resolves
-        # these transitively without per-target link edits.
-        nuka_phi2
 )
 
 nuka_set_warnings(nuka_articulation)
@@ -724,13 +723,9 @@ if(CMAKE_CUDA_COMPILER)
             CUDA::cudart
     )
 
-    # BUF-14 (M11): the legacy phi v1 device-context / owned-stream / stream-view
-    # abstraction was DELETED -- every consumer now threads a raw cudaStream_t
-    # (stream 0) + int device_id. nuka_phi survives carrying the relocated
-    # scoped device guard + Device + platform-contract (BUF-13 already moved every
-    # buffer consumer to the opaque phi-v2 Buffer* in nuka_phi2).
+    # CUDA device guard, device handle, and platform capability contract.
     add_library(nuka_phi STATIC
-        phi/scoped_device_guard.cpp
+        phi/backend_cuda/runtime/scoped_device_guard.cpp
         phi/platform_contract.cpp
         phi/backend_cuda/device.cu
     )
@@ -750,12 +745,6 @@ if(CMAKE_CUDA_COMPILER)
     target_compile_options(nuka_phi PRIVATE
         $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4 /permissive- /WX /wd4819>
         $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror>
-    )
-
-    target_link_libraries(nuka_articulation
-        PUBLIC
-            nuka_phi
-            CUDA::cudart
     )
 
     # Backend objects share the registry archive so static linking retains op registration.
@@ -838,10 +827,6 @@ if(CMAKE_CUDA_COMPILER)
             nuka_nk
             nuka_scene
             nuka_articulation
-        PRIVATE
-            # The media cook reuses the cloth-topology + lattice cookers
-            # (BuildClothVertexBlocks / CookParticleBox) compiled into nuka_runtime_gpu.
-            nuka_runtime_gpu
     )
 
     nuka_set_warnings(nuka_scene_cook)
@@ -927,22 +912,9 @@ if(CMAKE_CUDA_COMPILER)
 
     nuka_set_warnings(nuka_app)
 
+    # SAP broadphase O(n^2) pair-slot oracle used by collision differential tests.
     add_library(nuka_runtime_gpu STATIC
-        core/diagnostics/invariants_gpu.cu
-        # SAP broadphase: O(n^2) pair-slot oracle over a device AABB buffer. The
-        # only remaining consumer is the LBVH-vs-SAP differential gate (the legacy
-        # whole-world AABB-generation path was removed in the M0 cleanup).
         collision/gpu/broadphase.cu
-        # Cook-time HOST builders: cloth/rod vertex blocks, tet lattices and skins.
-        runtime/soft/cloth_topology.cpp
-        runtime/soft/tetmesh_topology.cpp
-        # The box/sphere lattice sampler (ParticleVolumeSpec) the MLS-MPM media cook uses.
-        import/cooker/particle_volume_cooker.cpp
-        # COL-5 (M11): runtime/sdf/sdf_device_world.cu DELETED. Its sole duty (upload
-        # a cooked scene::CookedSdfTable to the device) now lives in nk::Model
-        # (model.hpp sdf_cell_* + cook_to_model.cpp + narrowphase_sdf.cu LoadSdfGrid);
-        # the cooked-table->device round-trip + cell-count coverage folded into the
-        # SDF precision oracle (tests/collision/test_gjk_epa_convex.cpp).
     )
     set_target_properties(nuka_runtime_gpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -976,7 +948,6 @@ if(CMAKE_CUDA_COMPILER)
         collision/lbvh_batched.cu
         collision/particle_uniform_grid.cu
         collision/cross_system_query.cu
-        collision/sdf_contact.cu
         collision/sdf_contact_adjoint.cpp
         # v0.8 C2a: the unified broadphase OUTPUT type. CandidatePairStream is a
         # D1 device container of type-tagged CandidatePairs sorted by stable_key
@@ -1126,34 +1097,6 @@ if(CMAKE_CUDA_COMPILER)
             CUDA::cudart
     )
 
-    add_library(nuka_contact_wrench STATIC
-        # p14a (v0.7): any-link contact-force readout (per-link wrench + per-slot
-        # force). Pure readback of the solved lambda + stage-4/5 contact geometry;
-        # depends only on nuka_core/nuka_phi + math, so compiling it INTO this lib
-        # (the one that owns the batched world that calls it) avoids any new
-        # inter-library dependency cycle.
-        sensor/contact_wrench.cu
-    )
-    set_target_properties(nuka_contact_wrench PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-    target_include_directories(nuka_contact_wrench
-        PUBLIC
-            ${CMAKE_SOURCE_DIR}/src
-    )
-
-    target_link_libraries(nuka_contact_wrench
-        PUBLIC
-            nuka_articulation
-            nuka_core
-            nuka_phi
-            CUDA::cudart
-    )
-
-    target_link_libraries(nuka_runtime
-        PUBLIC
-            nuka_contact_wrench
-    )
-
     add_library(nuka_sensor_noise STATIC
         sensor/noise/n1_gaussian.cu
         sensor/noise/n1_poisson.cu
@@ -1214,25 +1157,12 @@ if(CMAKE_CUDA_COMPILER)
             nuka_core
             nuka_runtime
             nuka_import
-            nuka_contact_wrench
             nuka_sensor_noise
             nuka_phi
             nuka_solver
             nuka_constraint
             nuka_collision_gpu
-            # M7: the C-ABI union world cooks examples/scenes/h1_cup_table.nks
-            # (CookSceneToUnionTemplate) instead of calling the deleted factory.
-            # nuka_scene_cook transitively pulls nuka_nk + nuka_scene +
-            # nuka_articulation; nks::Load lives in nuka_import (already linked).
             nuka_scene_cook
-            # The media cook (nuka_scene_cook) reuses the cloth-topology + fluid-box
-            # cookers (BuildClothConstraints / CookParticleBox) which live in
-            # nuka_runtime_gpu; other c_abi surfaces (sensor / render) link it too.
-            nuka_runtime_gpu
-            # The device-resident batched camera-sensor surface (c_abi/sensor.cpp):
-            # nuka_render = the cook->visual bridge (BuildRenderWorld /
-            # RenderWorldToTwoLevelScene + the SensorBackendI interface);
-            # nuka_phi2_rt = the strong CreateCudaSensorBackend + the batched render.
             nuka_render
             nuka_phi2_rt
         PUBLIC
@@ -1414,7 +1344,7 @@ if(CMAKE_CUDA_COMPILER)
     target_compile_definitions(nuka_pipeline_benchmark PRIVATE NUKA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(nuka_pipeline_benchmark PRIVATE
         nuka nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2 nuka_runtime_gpu nuka_runtime
-        nuka_import nuka_cooker nuka_contact_wrench nuka_collision_gpu nuka_core nuka_phi CUDA::cudart)
+        nuka_import nuka_cooker nuka_collision_gpu nuka_core nuka_phi CUDA::cudart)
     nuka_set_warnings(nuka_pipeline_benchmark)
 
     # The water demo uses CUDA physics and ray tracing without a Vulkan dependency.
@@ -1426,7 +1356,7 @@ if(CMAKE_CUDA_COMPILER)
     target_include_directories(nuka_mpm_water_drop_demo PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR})
     target_link_libraries(nuka_mpm_water_drop_demo PRIVATE
         nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2 nuka_runtime_gpu
-        nuka_runtime nuka_import nuka_cooker nuka_contact_wrench nuka_collision_gpu
+        nuka_runtime nuka_import nuka_cooker nuka_collision_gpu
         nuka_core nuka_phi CUDA::cudart)
 
     # Compose a robot .nks over a procedural field heightfield (visual-mesh
