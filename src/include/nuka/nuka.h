@@ -384,6 +384,28 @@ nuka_result_t nuka_world_reset_envs(nuka_world_handle world,
                                     const uint32_t* env_ids,
                                     uint32_t count);
 
+typedef enum nuka_mask_dtype_t {
+    NUKA_MASK_U8  = 0,  /* uint8_t / bool: nonzero resets */
+    NUKA_MASK_I32 = 1   /* int32_t / uint32_t: nonzero resets */
+} nuka_mask_dtype_t;
+
+typedef enum nuka_reset_flags_t {
+    NUKA_RESET_FLAG_NONE          = 0u,
+    NUKA_RESET_FLAG_APPLY_DR      = 1u << 0,
+    NUKA_RESET_FLAG_REFRESH_POSES = 1u << 1,
+    NUKA_RESET_FLAG_RESET_SENSORS = 1u << 2
+} nuka_reset_flags_t;
+
+// Async device-mask reset on the world's backend stream without host synchronization.
+// NULL device_mask_ptr resets all environments; external_stream is an optional device stream.
+nuka_result_t nuka_world_reset_env_mask_device(
+    nuka_world_handle world,
+    const void* device_mask_ptr,
+    uint32_t env_count,
+    nuka_mask_dtype_t mask_dtype,
+    uint32_t flags,
+    void* external_stream);
+
 // Checkpoints capture persistent physics, observation output/history, and host configuration.
 // Restores validate world ownership and generation and preserve existing view addresses.
 nuka_result_t nuka_world_checkpoint_capture(nuka_world_handle world,

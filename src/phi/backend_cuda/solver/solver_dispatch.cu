@@ -36,6 +36,7 @@ Status PalSsnSolve(const ModelView& model, const DataView& data, const BlockDesc
                   data.chain_jacobian, data.chain_jacobian_b, data.lambda,
                   data.env_status, data.solver_residual, data.vbd_velocity_sweep_count,
                   data.solver_sweep_trace, data.solver_work_trace, false};
+    a.step_control_block = data.step_control_block;
     const bool resident = pal::Resident(p);
     for (uint32_t pass = 0; pass < (!resident && p.position_iterations ? 2u : 1u); ++pass) {
         a.position = pass != 0u;

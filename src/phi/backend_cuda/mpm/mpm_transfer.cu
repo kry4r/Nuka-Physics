@@ -28,6 +28,7 @@
 #include "nk/solve/point_endpoint.hpp"
 #include "phi/backend_cuda/collision/prims_types.cuh"
 #include "phi/backend_cuda/collision/surface_query.cuh"
+#include "phi/backend_cuda/common/device_math.cuh"
 #include "phi/backend_cuda/common/launch_grid.cuh"
 #include "phi/backend_cuda/common/nk_op_registrations.cuh"
 #include "phi/backend_cuda/common/registry.cuh"
@@ -682,7 +683,8 @@ __global__ void MpmGridFinalizeKernel(
     const uint32_t* __restrict__ cell_start, uint32_t particle_count, uint32_t total_cells,
     uint32_t nodes_per_env, uint32_t cells_per_env,
     uint32_t dims_x, uint32_t dims_y, uint32_t dims_z,
-    float dx, m::Vec3 origin, m::Vec3 gravity, float dt,
+    float dx, m::Vec3 origin, const uint32_t* __restrict__ step_control_block,
+    const m::Vec3* __restrict__ env_gravity, m::Vec3 fallback_gravity, float dt,
     float* __restrict__ grid_mass, m::Vec3* __restrict__ grid_momentum,
     m::Vec3* __restrict__ grid_velocity, float* __restrict__ grid_inv_mass) {
     const uint32_t active_count = min(total_nodes, *active_node_count);
@@ -739,6 +741,8 @@ __global__ void MpmGridFinalizeKernel(
         if (mass < kMinNodeMass) { grid_velocity[node] = m::Vec3::Zero(); continue; }
         const float inv_mass = 1.0f / mass;
         grid_inv_mass[node] = inv_mass;
+        const m::Vec3 gravity =
+            nkops::ResolveEnvGravity(step_control_block, env_gravity, env, fallback_gravity);
         grid_velocity[node] = momentum * inv_mass + gravity * dt;
     }
 }
@@ -991,7 +995,7 @@ cudaError_t LaunchMpmStage(const MpmParams& p, const ModelView& model,
                total_nodes, scratch.active_nodes, scratch.active_count,
                scratch.cell_transfers, scratch.cell_start, mpm_count, total_cells,
                p.nodes_per_env, cpe, p.grid_dims[0], p.grid_dims[1], p.grid_dims[2],
-               p.dx, origin, g, dt_sub,
+               p.dx, origin, data.step_control_block, data.env_gravity, g, dt_sub,
                data.grid_mass, data.grid_momentum, data.grid_velocity, data.grid_inv_mass);
         if (error != cudaSuccess) return error;
     }

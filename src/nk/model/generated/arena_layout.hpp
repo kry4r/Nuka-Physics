@@ -255,7 +255,7 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Persistent, FieldOwner::Data, FieldPer::Articulation, 1, 4, 16, 0},  // task_rotation_target
     {FieldArena::Persistent, FieldOwner::Data, FieldPer::Articulation, 1, 7, 28, 0},  // task_local_pose
     {FieldArena::Persistent, FieldOwner::Data, FieldPer::Body, 1, 7, 28, 0},  // body_inertial_frame
-    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Body, 1, 6, 24, 0},  // body_world_inv_inertia
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Body, 1, 6, 24, 0},  // body_world_inv_inertia
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::ArticulationDof, 1, 1, 4, 0},  // step_qdot_flat
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Body, 1, 3, 12, 0},  // step_body_linear_velocity
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Body, 1, 3, 12, 0},  // step_body_angular_velocity
@@ -452,8 +452,8 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 20, 1, 80, 0},  // vbd_solve_audit
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::ArticulationDof, 8, 1, 32, 0},  // control_scratch
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 3, 12, 0},  // vbd_free_velocity
-    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Env, 2, 1, 8, 0},  // contact_row_extent
-    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Env, 2, 1, 8, 0},  // contact_cache_extent
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Env, 2, 1, 8, 0},  // contact_row_extent
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Env, 2, 1, 8, 0},  // contact_cache_extent
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Link, 1, 1, 4, 0},  // link_tree_depth
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Articulation, 1, 1, 4, 0},  // articulation_tree_depth
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Link, 2, 1, 8, 0},  // link_child_range
@@ -535,6 +535,20 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // sdf_active_pairs
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // sdf_pair_offsets
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 1, 0},  // sdf_pair_scan_scratch
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 36, 144, 0},  // nominal_link_inertia
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_joint_armature
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_joint_damping
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_joint_frictionloss
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_drive_stiffness
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_drive_damping
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_drive_force_limit
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_mat_buckets
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // nominal_body_inv_mass
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 3, 12, 0},  // nominal_body_inv_inertia
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Env, 1, 1, 1, 0},  // reset_env_mask
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // step_control_block
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Env, 1, 3, 12, 0},  // env_gravity
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Env, 1, 1, 4, 0},  // dr_env_episode
 };
 
 inline constexpr const FieldLayout& LayoutOf(FieldId id) {

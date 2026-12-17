@@ -74,6 +74,8 @@ const char* NkOpName(int op) {
         case NkOp::ReadoutContactAudit: return "ReadoutContactAudit";
         case NkOp::MimicReduce: return "MimicReduce";
         case NkOp::RecordTelemetry: return "RecordTelemetry";
+        case NkOp::ApplyDomainRandomization: return "ApplyDomainRandomization";
+        case NkOp::BroadcastLinkParam: return "BroadcastLinkParam";
         default: return "op";
     }
 }
@@ -141,16 +143,18 @@ constexpr uint32_t capture_lanes = 4u;
 
 struct CaptureBackend : CudaBackend {
     std::array<cudaStream_t, capture_lanes - 2u> extra{};
+    cudaEvent_t ext_sync_event = nullptr;
 
     cudaError_t CreateBranches() {
         for (auto& stream : extra) {
             const auto result = cudaStreamCreate(&stream);
             if (result != cudaSuccess) return result;
         }
-        return cudaSuccess;
+        return cudaEventCreateWithFlags(&ext_sync_event, cudaEventDisableTiming);
     }
 
     ~CaptureBackend() {
+        if (ext_sync_event) cudaEventDestroy(ext_sync_event);
         for (auto stream : extra) if (stream) cudaStreamDestroy(stream);
     }
 };
@@ -543,6 +547,26 @@ PlanMetrics BackendPlanMetricsImpl(Backend*, Plan* plan) {
     return AsPlan(plan)->metrics;
 }
 
+Status BackendWaitExternalStreamImpl(Backend* b, void* external_stream) {
+    if (external_stream == nullptr) return Status::Ok;
+    auto* cb = static_cast<CaptureBackend*>(AsBackend(b));
+    auto status = cudaSetDevice(cb->device_id);
+    auto ext = static_cast<cudaStream_t>(external_stream);
+    if (status == cudaSuccess) status = cudaEventRecord(cb->ext_sync_event, ext);
+    if (status == cudaSuccess) status = cudaStreamWaitEvent(cb->main, cb->ext_sync_event, 0u);
+    return CudaStatus(status);
+}
+
+Status BackendSignalExternalStreamImpl(Backend* b, void* external_stream) {
+    if (external_stream == nullptr) return Status::Ok;
+    auto* cb = static_cast<CaptureBackend*>(AsBackend(b));
+    auto status = cudaSetDevice(cb->device_id);
+    auto ext = static_cast<cudaStream_t>(external_stream);
+    if (status == cudaSuccess) status = cudaEventRecord(cb->ext_sync_event, cb->main);
+    if (status == cudaSuccess) status = cudaStreamWaitEvent(ext, cb->ext_sync_event, 0u);
+    return CudaStatus(status);
+}
+
 const BackendI kCudaBackendI = {
     /*get_name     =*/ &BackendGetName,
     /*free         =*/ &BackendFreeImpl,
@@ -559,6 +583,8 @@ const BackendI kCudaBackendI = {
     /*resource_info =*/ &BackendResourceInfoImpl,
     /*plan_metrics =*/ &BackendPlanMetricsImpl,
     /*plan_execute_repeated =*/ &BackendPlanExecuteRepeatedImpl,
+    /*wait_external_stream  =*/ &BackendWaitExternalStreamImpl,
+    /*signal_external_stream =*/ &BackendSignalExternalStreamImpl,
 };
 
 // ---------------------------------------------------------------------------

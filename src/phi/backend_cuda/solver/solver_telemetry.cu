@@ -3,6 +3,7 @@
 
 #include "nk/readout/energy_ledger.hpp"
 #include "nk/readout/telemetry.hpp"
+#include "phi/backend_cuda/common/device_math.cuh"
 #include "phi/backend_cuda/common/launch_grid.cuh"
 #include "phi/backend_cuda/common/nk_op_registrations.cuh"
 #include "phi/backend_cuda/common/packed_metric.cuh"
@@ -199,7 +200,7 @@ __global__ void TelemetrySolveKernel(DataView data, BlockDescentSolveParams p, B
             converged &= s.env[env].position_steps && s.env[env].position_error <= p.velocity_tolerance;
         converged &= !(data.env_status[env] & kEnvStatusSolverFailure);
     }
-    record->sweep_budget = p.iterations;
+    record->sweep_budget = nkops::ResolveVelIters(data.step_control_block, p.iterations);
     if (converged) record->flags |= nk::kTelemetryConverged;
 
     if (p.trace_sweeps) {

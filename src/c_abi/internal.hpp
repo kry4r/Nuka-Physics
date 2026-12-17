@@ -10,6 +10,7 @@
 #include "rt/sensor_fidelity.hpp"
 #include "sensor/imaging.hpp"
 #include "phi/backend.hpp"
+#include "phi/op_schema.hpp"
 #include "runtime/articulation/articulation_state.hpp"
 #include "runtime/articulation/control_mode.hpp"
 #include "runtime/step_options.hpp"
@@ -306,5 +307,10 @@ bool SceneSensorShapesAgree(const nuka::scene::SceneIR& scene);
 // sensor.cpp), carrying render settings and imaging models from `previous`.
 nuka_result_t AttachSceneSensors(WorldRecord& record, const SensorAttachment* previous,
                                  uint32_t* cameras, uint32_t* lidars);
+
+// Lower the world's stored DR config into backend-independent GPU DR parameters.
+phi::ApplyDomainRandomizationParams BuildDomainRandomizationParams(
+    WorldRecord& record, const sensor::noise::DomainRandomizationConfig& cfg,
+    bool advance_episode);
 
 } // namespace nuka::c_abi

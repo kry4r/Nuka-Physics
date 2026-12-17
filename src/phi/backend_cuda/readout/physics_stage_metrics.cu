@@ -87,7 +87,7 @@ __global__ void PhysicsStageMetricsKernel(ModelView m, DataView d, ReadoutEnergy
         vector(C::VbdDiscreteMomentumX, discrete / inverse_mass);
         if (second_order) add(C::VbdBdfParticles, 1.0);
         if (p.stage == EnergyStage::Solved) {
-            vector(C::VbdGravityImpulseX, Vec3{p.gravity[0], p.gravity[1], p.gravity[2]} * (p.dt / inverse_mass));
+            vector(C::VbdGravityImpulseX, ResolveEnvGravity(d, env, p.gravity) * (p.dt / inverse_mass));
             vector(C::VbdRowImpulseX, d.particle_row_impulse[particle]);
         }
         add(C::VbdDynamicParticles, 1.0);

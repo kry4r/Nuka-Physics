@@ -281,23 +281,23 @@ World::World(Model model, uint32_t env_count, phi::Device* device,
         return;
     }
 
-    // 1. Upload the Model's constant tables into ONE device buffer + fill view.
+    // Upload model tables and finalize the operator schedule before scratch arena planning.
     creation_status_ = model_.UploadTo(bt, &model_view_);
     if (creation_status_ != phi::Status::Ok) {
         creation_error_ = "model upload failed";
         return;
     }
 
-    // 2. Allocate the Data arena + fill the data view.
-    creation_status_ = data_.Allocate(bt, model_.capacities, &data_view_);
+    creation_status_ = pipeline_->Build(model_, cfg_, device, readout_demand_);
+    if (creation_status_ != phi::Status::Ok) return;
+
+    const auto& calls = pipeline_->Calls();
+    creation_status_ = data_.Allocate(bt, model_.capacities, calls.data(),
+                                      static_cast<int>(calls.size()), true, &data_view_);
     if (creation_status_ != phi::Status::Ok) {
         creation_error_ = "state arena allocation failed";
         return;
     }
-
-    // Coloring finalizes the model's constraint counts before parameter binding.
-    creation_status_ = pipeline_->Build(model_, cfg_, device, readout_demand_);
-    if (creation_status_ != phi::Status::Ok) return;
 
     ready_ = true;
 
@@ -367,6 +367,24 @@ bool World::SeedInitialState() {
     reset_params_.point_endpoint_terms_per_env = cap.point_endpoint_terms_per_env;
     restore_params_.point_endpoints_per_env = cap.point_endpoints_per_env;
     restore_params_.point_endpoint_terms_per_env = cap.point_endpoint_terms_per_env;
+
+    control_block_ = StepControlBlock{};
+    control_block_.dt = cfg_.dt;
+    control_block_.gravity[0] = cfg_.gravity[0];
+    control_block_.gravity[1] = cfg_.gravity[1];
+    control_block_.gravity[2] = cfg_.gravity[2];
+    control_block_.vel_iters = static_cast<uint32_t>(VelocityIterations());
+    control_block_.pos_iters = cfg_.pos_iters;
+    control_block_.flags = 0u;
+    if (!data_.UploadField(FieldId::StepControlBlock, &control_block_, sizeof(StepControlBlock)))
+        return false;
+    {
+        std::vector<math::Vec3> env_gravity(E, Gravity());
+        if (!data_.UploadField(FieldId::EnvGravity, env_gravity.data(),
+                               env_gravity.size() * sizeof(math::Vec3))) {
+            return false;
+        }
+    }
 
     // -- M4: movable rigid-body template seeding (env-major replication) -----
     const uint32_t B = cap.bodies_per_env;
@@ -819,20 +837,141 @@ phi::Status World::Reset(const std::vector<uint32_t>& env_ids) {
     }
     ++reset_params_.ic_episode;
     reset_params_.count = static_cast<uint32_t>(selected.size());
+    reset_params_.use_env_ids = 1u;
+    reset_params_.use_env_mask = 0u;
+    reset_params_.external_mask = nullptr;
+    reset_params_.mask_dtype = 0u;
     phi::Status status = selected.empty()
         ? DispatchOp(phi::NkOp::RestoreState, &restore_params_)
         : DispatchOp(phi::NkOp::ResetEnvs, &reset_params_);
     if (status != phi::Status::Ok) return status;
-    status = RefreshPoses(reset_params_.count);
+    status = RefreshPoses(reset_params_.count, false);
     return status == phi::Status::Ok ? state_sensors_.Reset(selected) : status;
 }
 
-phi::Status World::RefreshPoses(uint32_t selected_env_count) {
-    fk_params_.selected_env_count = selected_env_count;
-    if (fk_params_.total_link_count > 0u) {
-        const auto status = DispatchOp(phi::NkOp::FkWorldPoses, &fk_params_);
+phi::Status World::DispatchDomainRandomizationCore(
+    const phi::ApplyDomainRandomizationParams& params) {
+    if (!ready_ || backend_ == nullptr) return last_status_ = phi::Status::Failed;
+    if (!phi::DeviceSupportsOp(device_, phi::NkOp::ApplyDomainRandomization)) {
+        return last_status_ = phi::Status::Unsupported;
+    }
+    const auto& cap = model_.capacities;
+    phi::ApplyDomainRandomizationParams p = params;
+    p.env_count = cap.env_count;
+    p.links_per_env = cap.links_per_env;
+    p.bodies_per_env = cap.bodies_per_env;
+    p.num_material_buckets = cap.num_material_buckets;
+    if (!std::isfinite(p.nominal_gravity[0]) || !std::isfinite(p.nominal_gravity[1]) ||
+        !std::isfinite(p.nominal_gravity[2])) {
+        p.nominal_gravity[0] = cfg_.gravity[0];
+        p.nominal_gravity[1] = cfg_.gravity[1];
+        p.nominal_gravity[2] = cfg_.gravity[2];
+    }
+    phi::Status status = DispatchOp(phi::NkOp::ApplyDomainRandomization, &p);
+    if (status != phi::Status::Ok) return status;
+    if ((p.param_mask & phi::kDrEnvGravity) != 0u && p.enable_per_env_gravity != 0u) {
+        control_block_.flags |= kStepControlFlagPerEnvGravity;
+    }
+    const uint32_t inertia_bits = phi::kDrLinkMass | phi::kDrJointArmature | phi::kDrRigidBodyMass;
+    if ((p.param_mask & inertia_bits) != 0u) {
+        const phi::ReferenceWeightsParams weights{
+            cap.dofs_per_env, cap.articulations_per_env * cap.env_count,
+            cap.links_per_env * cap.env_count, cap.articulations_per_env,
+            cap.bodies_per_env, cap.bodies_per_env * cap.env_count};
+        status = DispatchOp(phi::NkOp::ReferenceWeights, &weights);
         if (status != phi::Status::Ok) return status;
     }
+    return last_status_ = phi::Status::Ok;
+}
+
+phi::Status World::ApplyDomainRandomization(const phi::ApplyDomainRandomizationParams& params,
+                                            void* external_stream) {
+    if (!ready_ || backend_ == nullptr) return last_status_ = phi::Status::Failed;
+    if (external_stream != nullptr) {
+        last_status_ = phi::BackendWaitExternalStream(backend_, external_stream);
+        if (last_status_ != phi::Status::Ok) return last_status_;
+    }
+    phi::Status status = DispatchDomainRandomizationCore(params);
+    if (status != phi::Status::Ok) return status;
+    if (external_stream != nullptr) {
+        last_status_ = phi::BackendSignalExternalStream(backend_, external_stream);
+        if (last_status_ != phi::Status::Ok) return last_status_;
+    }
+    return last_status_ = phi::Status::Ok;
+}
+
+phi::Status World::ResetDeviceMask(const void* device_mask_ptr, uint32_t env_count,
+                                   uint32_t mask_dtype, uint32_t flags,
+                                   const phi::ApplyDomainRandomizationParams* dr_params,
+                                   void* external_stream) {
+    if (!ready_ || backend_ == nullptr) return last_status_ = phi::Status::Failed;
+    if (env_count != model_.capacities.env_count || mask_dtype > 1u) {
+        return last_status_ = phi::Status::InvalidArgument;
+    }
+    if ((flags & kResetFlagResetSensors) != 0u && device_mask_ptr != nullptr &&
+        state_sensors_.Count() > 0u) {
+        return last_status_ = phi::Status::Unsupported;
+    }
+    if (external_stream != nullptr) {
+        last_status_ = phi::BackendWaitExternalStream(backend_, external_stream);
+        if (last_status_ != phi::Status::Ok) return last_status_;
+    }
+
+    phi::Status status = phi::Status::Ok;
+    if (device_mask_ptr == nullptr) {
+        status = DispatchOp(phi::NkOp::RestoreState, &restore_params_);
+    } else {
+        ++reset_params_.ic_episode;
+        reset_params_.count = env_count;
+        reset_params_.use_env_ids = 0u;
+        reset_params_.use_env_mask = 1u;
+        reset_params_.external_mask = device_mask_ptr;
+        reset_params_.mask_dtype = mask_dtype;
+        status = DispatchOp(phi::NkOp::ResetEnvs, &reset_params_);
+        reset_params_.use_env_mask = 0u;
+        reset_params_.external_mask = nullptr;
+        reset_params_.use_env_ids = 1u;
+    }
+    if (status != phi::Status::Ok) return status;
+
+    if ((flags & kResetFlagApplyDr) != 0u && dr_params != nullptr) {
+        phi::ApplyDomainRandomizationParams p = *dr_params;
+        if (device_mask_ptr != nullptr) {
+            p.selection_mode = static_cast<uint32_t>(phi::EnvSelectionMode::DeviceMask);
+            p.external_mask = nullptr;
+        } else {
+            p.selection_mode = static_cast<uint32_t>(phi::EnvSelectionMode::All);
+            p.external_mask = nullptr;
+        }
+        status = DispatchDomainRandomizationCore(p);
+        if (status != phi::Status::Ok) return status;
+    }
+
+    if ((flags & kResetFlagRefreshPoses) != 0u) {
+        status = RefreshPoses(0u, device_mask_ptr != nullptr);
+        if (status != phi::Status::Ok) return status;
+    }
+    if ((flags & kResetFlagResetSensors) != 0u && device_mask_ptr == nullptr) {
+        status = state_sensors_.Reset({});
+        if (status != phi::Status::Ok) return status;
+    }
+
+    if (external_stream != nullptr) {
+        last_status_ = phi::BackendSignalExternalStream(backend_, external_stream);
+        if (last_status_ != phi::Status::Ok) return last_status_;
+    }
+    return last_status_ = phi::Status::Ok;
+}
+
+phi::Status World::RefreshPoses(uint32_t selected_env_count, bool use_env_mask) {
+    fk_params_.selected_env_count = selected_env_count;
+    fk_params_.use_env_mask = use_env_mask ? 1u : 0u;
+    if (fk_params_.total_link_count > 0u) {
+        const auto status = DispatchOp(phi::NkOp::FkWorldPoses, &fk_params_);
+        fk_params_.use_env_mask = 0u;
+        if (status != phi::Status::Ok) return status;
+    }
+    fk_params_.use_env_mask = 0u;
     const auto& capacity = model_.capacities;
     if (capacity.bodies_per_env > 0u) {
         phi::SyncLinkBodyPoseParams params{};
@@ -841,6 +980,7 @@ phi::Status World::RefreshPoses(uint32_t selected_env_count) {
         params.links_per_env = capacity.links_per_env;
         params.bodies_per_env = capacity.bodies_per_env;
         params.selected_env_count = selected_env_count;
+        params.use_env_mask = use_env_mask ? 1u : 0u;
         const auto status = DispatchOp(phi::NkOp::SyncLinkBodyPose, &params);
         if (status != phi::Status::Ok) return status;
     }
@@ -874,24 +1014,21 @@ phi::Status World::SetGravity(const math::Vec3& gravity) {
     if (!ready_ || !std::isfinite(gravity.x) || !std::isfinite(gravity.y) ||
         !std::isfinite(gravity.z)) return last_status_ = phi::Status::InvalidArgument;
     if (gravity.x == cfg_.gravity[0] && gravity.y == cfg_.gravity[1] &&
-        gravity.z == cfg_.gravity[2]) return last_status_ = phi::Status::Ok;
-    auto config = cfg_;
-    config.gravity[0] = gravity.x;
-    config.gravity[1] = gravity.y;
-    config.gravity[2] = gravity.z;
-    auto candidate = std::make_unique<Pipeline>();
-    last_status_ = candidate->Build(model_, config, device_, Demand(telemetry_mask_), &state_sensors_);
-    if (last_status_ != phi::Status::Ok) return last_status_;
-    last_status_ = Synchronize();
-    if (last_status_ != phi::Status::Ok) return last_status_;
-    if (plan_ != nullptr) {
-        phi::BackendPlanFree(backend_, plan_);
-        plan_ = nullptr;
+        gravity.z == cfg_.gravity[2] &&
+        (control_block_.flags & kStepControlFlagPerEnvGravity) == 0u) {
+        return last_status_ = phi::Status::Ok;
     }
-    plan_attempted_ = false;
-    graph_error_ = {};
-    pipeline_ = std::move(candidate);
-    cfg_ = config;
+    StepControlBlock next = control_block_;
+    next.gravity[0] = gravity.x;
+    next.gravity[1] = gravity.y;
+    next.gravity[2] = gravity.z;
+    next.flags = (next.flags & ~kStepControlFlagPerEnvGravity) | kStepControlFlagUniformGravity;
+    last_status_ = data_.UploadFieldStatus(FieldId::StepControlBlock, &next, sizeof(next));
+    if (last_status_ != phi::Status::Ok) return last_status_;
+    control_block_ = next;
+    cfg_.gravity[0] = gravity.x;
+    cfg_.gravity[1] = gravity.y;
+    cfg_.gravity[2] = gravity.z;
     state_sensors_.SetGravity(gravity);
     return last_status_ = phi::Status::Ok;
 }
@@ -900,22 +1037,43 @@ phi::Status World::SetVelocityIterations(uint32_t iterations) {
     if (!ready_ || iterations == 0u || iterations > UINT16_MAX)
         return last_status_ = phi::Status::InvalidArgument;
     if (iterations == VelocityIterations()) return last_status_ = phi::Status::Ok;
+    StepControlBlock next = control_block_;
+    next.vel_iters = iterations;
+    next.flags |= kStepControlFlagVelIters;
+    const bool widen_trace =
+        (telemetry_mask_ & kTelemetrySweeps) != 0u &&
+        iterations > model_.capacities.solver_trace_sweeps;
+    if (!widen_trace) {
+        last_status_ = data_.UploadFieldStatus(FieldId::StepControlBlock, &next, sizeof(next));
+        if (last_status_ != phi::Status::Ok) return last_status_;
+        control_block_ = next;
+        cfg_.vel_iters = static_cast<uint16_t>(iterations);
+        cfg_.velocity_iterations_override = true;
+        return last_status_ = phi::Status::Ok;
+    }
     auto config = cfg_;
     config.vel_iters = static_cast<uint16_t>(iterations);
     config.velocity_iterations_override = true;
-    auto candidate = std::make_unique<Pipeline>();
-    last_status_ = candidate->Build(model_, config, device_, Demand(telemetry_mask_), &state_sensors_);
-    if (last_status_ != phi::Status::Ok) return last_status_;
-    last_status_ = Synchronize();
-    if (last_status_ != phi::Status::Ok) return last_status_;
-    if (plan_ != nullptr) {
-        phi::BackendPlanFree(backend_, plan_);
-        plan_ = nullptr;
-    }
-    plan_attempted_ = false;
-    graph_error_ = {};
-    pipeline_ = std::move(candidate);
+    auto saved_cfg = cfg_;
     cfg_ = config;
+    std::unique_ptr<Pipeline> candidate;
+    last_status_ = Synchronize();
+    if (last_status_ != phi::Status::Ok) {
+        cfg_ = saved_cfg;
+        return last_status_;
+    }
+    last_status_ = BuildDemanded(Demand(telemetry_mask_), &candidate);
+    if (last_status_ != phi::Status::Ok) {
+        cfg_ = saved_cfg;
+        return last_status_;
+    }
+    last_status_ = data_.UploadFieldStatus(FieldId::StepControlBlock, &next, sizeof(next));
+    if (last_status_ != phi::Status::Ok) {
+        cfg_ = saved_cfg;
+        return last_status_;
+    }
+    InstallPipeline(std::move(candidate));
+    control_block_ = next;
     return last_status_ = phi::Status::Ok;
 }
 
@@ -936,11 +1094,24 @@ std::vector<float>* World::LinkParamTemplate(FieldId id) {
 phi::Status World::SetLinkParam(FieldId id, uint32_t link_index, const float* value, uint32_t width) {
     const uint32_t links = model_.capacities.links_per_env;
     std::vector<float>* tpl = LinkParamTemplate(id);
-    if (!ready_ || tpl == nullptr || link_index >= links ||
-        (size_t(link_index) + 1u) * width > tpl->size())
+    if (!ready_ || tpl == nullptr || value == nullptr || width == 0u || width > 36u ||
+        link_index >= links || (size_t(link_index) + 1u) * width > tpl->size())
         return last_status_ = phi::Status::InvalidArgument;
     for (uint32_t k = 0u; k < width; ++k)
         if (!std::isfinite(value[k])) return last_status_ = phi::Status::InvalidArgument;
+    if (phi::DeviceSupportsOp(device_, phi::NkOp::BroadcastLinkParam)) {
+        phi::BroadcastLinkParamParams bp{};
+        bp.field_id = static_cast<uint32_t>(id);
+        bp.env_count = EnvCount();
+        bp.links_per_env = links;
+        bp.link_index = link_index;
+        bp.width = width;
+        for (uint32_t k = 0u; k < width; ++k) bp.values[k] = value[k];
+        last_status_ = DispatchOp(phi::NkOp::BroadcastLinkParam, &bp);
+        if (last_status_ != phi::Status::Ok) return last_status_;
+        std::copy(value, value + width, tpl->begin() + std::ptrdiff_t(size_t(link_index) * width));
+        return last_status_ = phi::Status::Ok;
+    }
     const size_t bytes = size_t(width) * sizeof(float);
     size_t base = 0u;
     const bool model_owned = LayoutOf(id).owner == FieldOwner::Model;

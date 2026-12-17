@@ -510,6 +510,20 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::SdfActivePairs, DlpackDtype::kU32, 1, false},  // sdf_active_pairs
     {FieldId::SdfPairOffsets, DlpackDtype::kU32, 1, false},  // sdf_pair_offsets
     {FieldId::SdfPairScanScratch, DlpackDtype::kU8, 1, false},  // sdf_pair_scan_scratch
+    {FieldId::NominalLinkInertia, DlpackDtype::kF32, 2, false},  // nominal_link_inertia
+    {FieldId::NominalJointArmature, DlpackDtype::kF32, 1, false},  // nominal_joint_armature
+    {FieldId::NominalJointDamping, DlpackDtype::kF32, 1, false},  // nominal_joint_damping
+    {FieldId::NominalJointFrictionloss, DlpackDtype::kF32, 1, false},  // nominal_joint_frictionloss
+    {FieldId::NominalDriveStiffness, DlpackDtype::kF32, 1, false},  // nominal_drive_stiffness
+    {FieldId::NominalDriveDamping, DlpackDtype::kF32, 1, false},  // nominal_drive_damping
+    {FieldId::NominalDriveForceLimit, DlpackDtype::kF32, 1, false},  // nominal_drive_force_limit
+    {FieldId::NominalMatBuckets, DlpackDtype::kF32, 1, false},  // nominal_mat_buckets
+    {FieldId::NominalBodyInvMass, DlpackDtype::kF32, 1, false},  // nominal_body_inv_mass
+    {FieldId::NominalBodyInvInertia, DlpackDtype::kF32, 2, false},  // nominal_body_inv_inertia
+    {FieldId::ResetEnvMask, DlpackDtype::kU8, 1, false},  // reset_env_mask
+    {FieldId::StepControlBlock, DlpackDtype::kU32, 1, false},  // step_control_block
+    {FieldId::EnvGravity, DlpackDtype::kF32, 2, false},  // env_gravity
+    {FieldId::DrEnvEpisode, DlpackDtype::kU32, 1, false},  // dr_env_episode
 };
 
 } // namespace nuka::nk

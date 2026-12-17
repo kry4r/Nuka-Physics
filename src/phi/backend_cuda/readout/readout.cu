@@ -358,11 +358,18 @@ __device__ void ClearWarmStartPoint(
     cache_age[point_index] = 0u;
 }
 
+__global__ void NormalizeResetMaskI32Kernel(
+    const uint32_t* __restrict__ src, uint8_t* __restrict__ dst, uint32_t env_count) {
+    const uint32_t env = blockIdx.x * blockDim.x + threadIdx.x;
+    if (env < env_count) dst[env] = src[env] != 0u ? 1u : 0u;
+}
+
 __global__ void ResetEnvsKernel(DataView data, ResetEnvsParams p) {
     const uint32_t slot = blockIdx.x;
     if (slot >= p.count) return;
     const uint32_t env = p.use_env_ids ? data.reset_env_ids[slot] : slot;
     if (env >= p.env_count) return;
+    if (p.use_env_mask != 0u && data.reset_env_mask[env] == 0u) return;
     for (uint32_t interval = threadIdx.x; interval < p.energy_substeps; interval += blockDim.x) {
         const size_t record = size_t{env} * p.energy_substeps + interval;
         data.energy_ledger[record * nk::kEnergyColumnCount + static_cast<uint32_t>(nk::EnergyColumn::Valid)] = 0.0f;
@@ -650,9 +657,24 @@ Status OpResetEnvs(const ModelView& /*model*/, const DataView& data,
     if (p == nullptr) return Status::Failed;
     if (p->count == 0u) return Status::Ok;
     if (p->count > p->env_count || (p->use_env_ids && data.reset_env_ids == nullptr) ||
+        (p->use_env_mask && data.reset_env_mask == nullptr) ||
         static_cast<uint64_t>(p->articulations_per_env) * p->env_count != p->articulation_count)
         return Status::Failed;
     constexpr uint32_t block_size = 128u;
+    if (p->use_env_mask != 0u && p->external_mask != nullptr) {
+        if (p->mask_dtype == 0u) {
+            if (cudaMemcpyAsync(data.reset_env_mask, p->external_mask, p->env_count,
+                                cudaMemcpyDeviceToDevice, stream) != cudaSuccess)
+                return Status::Failed;
+        } else if (p->mask_dtype == 1u) {
+            const uint32_t norm_blocks = (p->env_count + block_size - 1u) / block_size;
+            LaunchCuda(NormalizeResetMaskI32Kernel, dim3(norm_blocks), dim3(block_size), 0u, stream,
+                       static_cast<const uint32_t*>(p->external_mask), data.reset_env_mask, p->env_count);
+            if (cudaGetLastError() != cudaSuccess) return Status::Failed;
+        } else {
+            return Status::InvalidArgument;
+        }
+    }
     LaunchCuda(ResetEnvsKernel, dim3(p->count), dim3(block_size), 0u, stream, data, *p);
     return cudaGetLastError() == cudaSuccess ? Status::Ok : Status::Failed;
 }

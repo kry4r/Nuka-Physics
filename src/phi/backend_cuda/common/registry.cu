@@ -52,6 +52,7 @@ void RegisterNkArticulationPipelineOps() {
     RegisterNkEnergyLedgerOps();
     RegisterNkContactAuditOps();
     RegisterNkSensorOps();
+    RegisterNkDomainRandomizationOps();
 }
 
 }  // namespace nuka::phi

@@ -158,6 +158,16 @@ struct ModelView {
     uint64_t* fsdf_occupancy_l1 = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_occ_l1_words
     uint64_t* fsdf_occupancy_l0 = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_occ_l0_words
     int16_t* fsdf_bricks = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_bricks*512
+    ::nuka::nk::Mat36* nominal_link_inertia = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_joint_armature = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_joint_damping = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_joint_frictionloss = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_drive_stiffness = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_drive_damping = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_drive_force_limit = nullptr;  // per:scalar arena:persistent owner:model count:links_per_env
+    float* nominal_mat_buckets = nullptr;  // per:scalar arena:persistent owner:model count:num_material_buckets*22
+    float* nominal_body_inv_mass = nullptr;  // per:scalar arena:persistent owner:model count:bodies_per_env
+    ::nuka::math::Vec3* nominal_body_inv_inertia = nullptr;  // per:scalar arena:persistent owner:model count:bodies_per_env
 };
 
 // Data-owned, mutable per-World state. Pointers index into the nk::Arena
@@ -321,7 +331,7 @@ struct DataView {
     ::nuka::math::Quat* task_rotation_target = nullptr;  // per:articulation arena:persistent owner:data flags:[param]
     ::nuka::math::Transform* task_local_pose = nullptr;  // per:articulation arena:persistent owner:data flags:[param]
     ::nuka::math::Transform* body_inertial_frame = nullptr;  // per:body arena:persistent owner:data flags:[param]
-    ::nuka::math::SymmetricMat3* body_world_inv_inertia = nullptr;  // per:body arena:scratch owner:data
+    ::nuka::math::SymmetricMat3* body_world_inv_inertia = nullptr;  // per:body arena:persistent owner:data
     float* step_qdot_flat = nullptr;  // per:articulation_dof arena:scratch owner:data
     ::nuka::math::Vec3* step_body_linear_velocity = nullptr;  // per:body arena:scratch owner:data
     ::nuka::math::Vec3* step_body_angular_velocity = nullptr;  // per:body arena:scratch owner:data
@@ -469,8 +479,8 @@ struct DataView {
     float* vbd_solve_audit = nullptr;  // per:scalar arena:scratch owner:data elem:20 count:vbd_vertices_per_env*env_count flags:[readout]
     uint32_t* control_scratch = nullptr;  // per:articulation_dof arena:scratch owner:data elem:8
     ::nuka::math::Vec3* vbd_free_velocity = nullptr;  // per:scalar arena:scratch owner:data count:vbd_vertices_per_env*env_count
-    uint32_t* contact_row_extent = nullptr;  // per:env arena:scratch owner:data elem:2
-    uint32_t* contact_cache_extent = nullptr;  // per:env arena:scratch owner:data elem:2
+    uint32_t* contact_row_extent = nullptr;  // per:env arena:persistent owner:data elem:2
+    uint32_t* contact_cache_extent = nullptr;  // per:env arena:persistent owner:data elem:2
     uint32_t* ucontact_row_range = nullptr;  // per:contact_slot arena:scratch owner:data elem:2 flags:[readout]
     ::nuka::nk::Spatial6* link_wrench = nullptr;  // per:link arena:scratch owner:data
     uint32_t* dat_particle_parent = nullptr;  // per:particle arena:scratch owner:data
@@ -525,6 +535,10 @@ struct DataView {
     uint32_t* sdf_active_pairs = nullptr;  // per:scalar arena:scratch owner:data count:max_sdf_active_pairs
     uint32_t* sdf_pair_offsets = nullptr;  // per:scalar arena:scratch owner:data count:env_count_plus_one
     uint8_t* sdf_pair_scan_scratch = nullptr;  // per:scalar arena:scratch owner:data count:sdf_pair_scan_scratch_bytes
+    uint8_t* reset_env_mask = nullptr;  // per:env arena:scratch owner:data
+    uint32_t* step_control_block = nullptr;  // per:scalar arena:persistent owner:data count:16
+    ::nuka::math::Vec3* env_gravity = nullptr;  // per:env arena:persistent owner:data flags:[param]
+    uint32_t* dr_env_episode = nullptr;  // per:env arena:persistent owner:data
 };
 
 } // namespace nuka::phi

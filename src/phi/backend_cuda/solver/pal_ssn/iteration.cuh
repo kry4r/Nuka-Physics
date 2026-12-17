@@ -1,5 +1,6 @@
 #pragma once
 
+#include "phi/backend_cuda/common/device_math.cuh"
 #include "phi/backend_cuda/solver/pal_ssn/dense.cuh"
 #include "phi/backend_cuda/solver/pal_ssn/elements.cuh"
 
@@ -578,7 +579,9 @@ __device__ __noinline__ bool ExtrapolateDual(const System& a, const Group& g, ui
 template<class Group>
 __device__ __noinline__ void Iterate(const System& a, const Group& g) {
     Initialize(a, g);
-    const uint32_t budget = a.position ? a.p.position_iterations : a.p.iterations;
+    const uint32_t budget = a.position
+        ? a.p.position_iterations
+        : nkops::ResolveVelIters(a.step_control_block, a.p.iterations);
     const float tolerance = a.p.velocity_tolerance;
     const float threshold = tolerance > 0 ? tolerance * 0.9f : 0;
     bool rebuild = true, linearize = false, extrap_last = false;

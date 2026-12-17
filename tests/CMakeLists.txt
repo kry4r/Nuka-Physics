@@ -534,6 +534,19 @@ target_link_libraries(nuka_batch_test
 gtest_discover_tests(nuka_batch_test
     PROPERTIES LABELS "fast_full")
 
+add_executable(nuka_scratch_planner_test
+    nk/test_scratch_planner.cpp
+)
+
+target_link_libraries(nuka_scratch_planner_test
+    PRIVATE
+        nuka_nk
+        GTest::gtest_main
+)
+
+gtest_discover_tests(nuka_scratch_planner_test
+    PROPERTIES LABELS "fast_full")
+
 # --- Regression tests ------------------------------------------------------
 add_executable(nuka_oracle_test
     oracle/featherstone_oracle_harness.cpp

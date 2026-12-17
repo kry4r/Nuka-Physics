@@ -566,7 +566,7 @@ fields:
   # Body pose is the authored frame; linear and angular velocity are world COM quantities.
   # Principal inverse inertia is rotated into a symmetric world tensor before each solve.
   - {name: body_inertial_frame, dtype: transform, per: body, arena: persistent, owner: data, flags: [param]}
-  - {name: body_world_inv_inertia, dtype: symmat3, per: body, arena: scratch, owner: data}
+  - {name: body_world_inv_inertia, dtype: symmat3, per: body, arena: persistent, owner: data}
 
   # Velocities before forces: the normal contact acceleration reference and the energy ledger's interval start.
   - {name: step_qdot_flat, dtype: f32, per: articulation_dof, arena: scratch, owner: data}
@@ -838,10 +838,10 @@ fields:
   - {name: vbd_free_velocity, dtype: vec3, per: scalar, count: "vbd_vertices_per_env*env_count", arena: scratch, owner: data}
   # Per env, the contact-row end plus one of the previous and of the current pair-driven assembly;
   # 0 leaves every contact row unbounded.
-  - {name: contact_row_extent, dtype: u32, per: env, elem: 2, arena: scratch, owner: data}
+  - {name: contact_row_extent, dtype: u32, per: env, elem: 2, arena: persistent, owner: data}
   # Per env, one past the last contact-cache point that may hold an entry (0 leaves it unbounded),
   # then the end of this step's owners, which the rebuild bound replaces.
-  - {name: contact_cache_extent, dtype: u32, per: env, elem: 2, arena: scratch, owner: data}
+  - {name: contact_cache_extent, dtype: u32, per: env, elem: 2, arena: persistent, owner: data}
   - {name: link_tree_depth, dtype: u32, per: link, arena: persistent, owner: model}
   - {name: articulation_tree_depth, dtype: u32, per: articulation, arena: persistent, owner: model}
   - {name: link_child_range, dtype: u32, per: link, elem: 2, arena: persistent, owner: model}
@@ -935,3 +935,18 @@ fields:
   - {name: sdf_active_pairs,      dtype: u32, per: scalar, count: "max_sdf_active_pairs",       arena: scratch,    owner: data}
   - {name: sdf_pair_offsets,      dtype: u32, per: scalar, count: "env_count_plus_one",         arena: scratch,    owner: data}
   - {name: sdf_pair_scan_scratch, dtype: u8,  per: scalar, count: "sdf_pair_scan_scratch_bytes", arena: scratch,   owner: data}
+  # --- GPU Domain Randomization & Control Block ---
+  - {name: nominal_link_inertia, dtype: mat36, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_joint_armature, dtype: f32, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_joint_damping, dtype: f32, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_joint_frictionloss, dtype: f32, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_drive_stiffness, dtype: f32, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_drive_damping, dtype: f32, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_drive_force_limit, dtype: f32, per: scalar, count: "links_per_env", arena: persistent, owner: model}
+  - {name: nominal_mat_buckets, dtype: f32, per: scalar, count: "num_material_buckets*22", arena: persistent, owner: model}
+  - {name: nominal_body_inv_mass, dtype: f32, per: scalar, count: "bodies_per_env", arena: persistent, owner: model}
+  - {name: nominal_body_inv_inertia, dtype: vec3, per: scalar, count: "bodies_per_env", arena: persistent, owner: model}
+  - {name: reset_env_mask, dtype: u8, per: env, arena: scratch, owner: data}
+  - {name: step_control_block, dtype: u32, per: scalar, count: "16", arena: persistent, owner: data}
+  - {name: env_gravity, dtype: vec3, per: env, arena: persistent, owner: data, flags: [param]}
+  - {name: dr_env_episode, dtype: u32, per: env, arena: persistent, owner: data}

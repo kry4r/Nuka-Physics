@@ -25,13 +25,15 @@ __global__ void ProjectGravityCompensationKernel(ArticulationDeviceState state, 
                     model.joint_actuator_gravity_compensation[link] != 0u;
     }
     if (!__any_sync(~0u, projects)) return;
+    const uint32_t env = p.links_per_env > 0u ? offset / p.links_per_env : 0u;
+    const math::Vec3 gravity = ResolveEnvGravity(data, env, p.gravity);
     for (uint32_t local = Group::Lane(); local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         state.link_xup[link] = JointTransform(state, link);
         MotionSubspaceForJoint(state.joint_type[link], state.joint_axis[link],
                                state.joint_motion_subspace[link].s);
         if (!LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env,
-            {p.gravity[0], p.gravity[1], p.gravity[2]}, state.link_bias_force[link].p))
+            gravity, state.link_bias_force[link].p))
             Zero6(state.link_bias_force[link].p);
     }
     Group::Sync();
@@ -332,6 +334,8 @@ __device__ math::Vec3 TaskOrientationError(math::Quat desired, math::Quat curren
 // OSC uses B = J M^-1 S^T and projects posture forces through its dynamic nullspace.
 __global__ void ApplyDynamicsDriveKernel(ArticulationDeviceState state,
                                           DriveControlView drive,
+                                          const uint32_t* step_control_block,
+                                          const math::Vec3* env_gravity,
                                           ApplyDynamicsDrivesParams params) {
     const uint32_t articulation = blockIdx.x;
     if (articulation >= state.articulation_count || threadIdx.x != 0u) return;
@@ -514,10 +518,14 @@ __global__ void ApplyDynamicsDriveKernel(ArticulationDeviceState state,
         const auto rotation = state.link_pose[task_link].rotation;
         const auto task_velocity = RotateByQuat(rotation, AddVec(linear, Cross3(omega, local_task.position)));
         const auto task_angular = RotateByQuat(rotation, omega);
+        const uint32_t env = params.links_per_env > 0u ? offset / params.links_per_env : 0u;
+        const math::Vec3 gravity = ResolveEnvGravity(
+            step_control_block, env_gravity, env,
+            math::Vec3{params.gravity[0], params.gravity[1], params.gravity[2]});
         const auto task_accel = AddVec(RotateByQuat(rotation,
             AddVec(AddVec(linear_accel, Cross3(omega, linear)),
                    AddVec(Cross3(alpha, local_task.position), Cross3(omega, Cross3(omega, local_task.position))))),
-            {params.gravity[0], params.gravity[1], params.gravity[2]});
+            gravity);
         const auto task_angular_accel = RotateByQuat(rotation, alpha);
         const auto position_error = mg::Sub(drive.task_target[articulation], task_pose.position);
         const auto orientation_error = task_rows == 6u ? TaskOrientationError(desired_rotation, task_pose.rotation) : math::Vec3{};
@@ -622,7 +630,8 @@ Status OpApplyDynamicsDrives(const ModelView& model, const DataView& data,
     }
     const auto state = MakeArticulationDeviceState(model, data, p->total_link_count, p->articulation_count);
     LaunchCuda(ApplyDynamicsDriveKernel, dim3(p->articulation_count), dim3(32u), 0u,
-               stream, state, MakeDriveControlView(data), *p);
+               stream, state, MakeDriveControlView(data),
+               data.step_control_block, data.env_gravity, *p);
     return LaunchOk(stream);
 }
 

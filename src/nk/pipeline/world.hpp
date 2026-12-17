@@ -9,6 +9,7 @@
 
 #include "phi/backend.hpp"
 #include "nk/data/data.hpp"
+#include "nk/data/step_control_block.hpp"
 #include "nk/model/model.hpp"
 #include "nk/pipeline/pipeline.hpp"
 #include "nk/model/generated/field_ids.hpp"
@@ -70,7 +71,9 @@ public:
     // Changes the active solve iteration budget (1..65535) while retaining the interval length.
     phi::Status SetVelocityIterations(uint32_t iterations);
     uint32_t VelocityIterations() const {
-        return pipeline_ ? pipeline_->VelocityIterations() : cfg_.vel_iters;
+        return cfg_.velocity_iterations_override
+            ? cfg_.vel_iters
+            : (pipeline_ ? pipeline_->VelocityIterations() : cfg_.vel_iters);
     }
 
     // A nonzero kTelemetry* mask allocates and restarts the telemetry ring; zero removes its operators.
@@ -115,8 +118,23 @@ public:
     // Invalid IDs fail without mutation. Control targets and unselected environments stay intact.
     phi::Status Reset(const std::vector<uint32_t>& env_ids = {});
 
+    static constexpr uint32_t kResetFlagNone = 0u;
+    static constexpr uint32_t kResetFlagApplyDr = 1u << 0;
+    static constexpr uint32_t kResetFlagRefreshPoses = 1u << 1;
+    static constexpr uint32_t kResetFlagResetSensors = 1u << 2;
+
+    // Async GPU-side domain randomization without host-device synchronization.
+    phi::Status ApplyDomainRandomization(const phi::ApplyDomainRandomizationParams& params,
+                                         void* external_stream = nullptr);
+
+    // Async device-mask reset with optional GPU DR and pose refresh; zero host sync.
+    phi::Status ResetDeviceMask(const void* device_mask_ptr, uint32_t env_count,
+                                uint32_t mask_dtype, uint32_t flags,
+                                const phi::ApplyDomainRandomizationParams* dr_params = nullptr,
+                                void* external_stream = nullptr);
+
     // Recompute every environment's link and body poses from joint state without stepping.
-    phi::Status ForwardKinematics() { return RefreshPoses(0u); }
+    phi::Status ForwardKinematics() { return RefreshPoses(0u, false); }
 
     // Dispatch a single op outside the per-step pipeline (oracle harness +
     // snapshot/restore/obs plumbing). params must match the op's POD.
@@ -140,7 +158,8 @@ public:
 private:
     // Seed environment state from the model and capture the reset snapshot.
     bool SeedInitialState();
-    phi::Status RefreshPoses(uint32_t selected_env_count);
+    phi::Status RefreshPoses(uint32_t selected_env_count, bool use_env_mask = false);
+    phi::Status DispatchDomainRandomizationCore(const phi::ApplyDomainRandomizationParams& params);
     // The model's host template of a per-link parameter field; null for other fields.
     std::vector<float>* LinkParamTemplate(FieldId id);
 
@@ -185,6 +204,7 @@ private:
     // FK refresh after a restore: recompute the link world poses from the restored
     // base_pose + q so a consumer renders / reads obs at rest without first stepping.
     phi::FkWorldPosesParams  fk_params_{};
+    StepControlBlock         control_block_{};
 };
 
 } // namespace nuka::nk

@@ -1,13 +1,53 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 #include "math/cuda_vec_ops.cuh"
 #include "math/quat.hpp"
 #include "math/transform.hpp"
 #include "math/vec3.hpp"
+#include "nk/data/step_control_block.hpp"
+#include "nk/model/generated/views.hpp"
 
 namespace nuka::phi::nkops {
+
+__forceinline__ __device__ math::Vec3 ResolveEnvGravity(
+    const uint32_t* step_control_block, const math::Vec3* env_gravity,
+    uint32_t env, math::Vec3 fallback) {
+    if (step_control_block != nullptr) {
+        const auto* ctrl = reinterpret_cast<const nk::StepControlBlock*>(step_control_block);
+        if ((ctrl->flags & nk::kStepControlFlagPerEnvGravity) != 0u && env_gravity != nullptr) {
+            return env_gravity[env];
+        }
+        if ((ctrl->flags & nk::kStepControlFlagUniformGravity) != 0u) {
+            return {ctrl->gravity[0], ctrl->gravity[1], ctrl->gravity[2]};
+        }
+    }
+    return fallback;
+}
+
+__forceinline__ __device__ math::Vec3 ResolveEnvGravity(
+    const DataView& data, uint32_t env, const float fallback[3]) {
+    return ResolveEnvGravity(data.step_control_block, data.env_gravity, env,
+                             {fallback[0], fallback[1], fallback[2]});
+}
+
+__forceinline__ __device__ math::Vec3 ResolveEnvGravity(
+    const DataView& data, uint32_t env, math::Vec3 fallback) {
+    return ResolveEnvGravity(data.step_control_block, data.env_gravity, env, fallback);
+}
+
+__forceinline__ __device__ uint32_t ResolveVelIters(
+    const uint32_t* step_control_block, uint32_t fallback) {
+    if (step_control_block != nullptr) {
+        const auto* ctrl = reinterpret_cast<const nk::StepControlBlock*>(step_control_block);
+        if ((ctrl->flags & nk::kStepControlFlagVelIters) != 0u && ctrl->vel_iters > 0u) {
+            return ctrl->vel_iters;
+        }
+    }
+    return fallback;
+}
 
 __forceinline__ __device__ bool FiniteVec3(math::Vec3 v) {
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);

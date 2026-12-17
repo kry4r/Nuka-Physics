@@ -8,13 +8,8 @@
 #include "c_abi/measurement_error.hpp"
 #include "nk/model/generated/field_ids.hpp"
 #include "nk/pipeline/world.hpp"
-#include "phi/scoped_device_guard.hpp"
-#include "phi/backend_cuda/cuda_internal.cuh"
-#include "runtime/articulation/articulation_state.hpp"
 #include "sensor/noise/n2_domain_randomization.hpp"
 #include "sensor/noise/noise_config.hpp"
-
-#include <cuda_runtime.h>
 
 #include <cstdint>
 #include <cmath>
@@ -58,203 +53,59 @@ nuka_result_t ResolveObservation(nuka_world_handle world, nuka::c_abi::WorldReco
     return NUKA_RESULT_OK;
 }
 
-namespace articulation = nuka::runtime::articulation;
-
-// Reads a global link's NOMINAL scalar mass from the host inertia mirror. In the
-// 6x6 spatial inertia row-major layout MakeSpatialInertia produces, the bottom-
-// right 3x3 block is mass*Identity, so the (3,3) element is the scalar mass. The
-// static_assert pins the 6x6 row-major layout so a block reorder fails to compile
-// instead of silently extracting the wrong scalar. This is the LIVE truth
-// (set_link_mass keeps it in sync) and sidesteps the topo.masses vs bodies.masses
-// ambiguity in the cooker fallback.
-float MassFromInertia(const articulation::LinkSpatialInertia& inertia) {
-    static_assert(sizeof(inertia.I) / sizeof(inertia.I[0]) == 36u,
-                  "LinkSpatialInertia is not a flat 6x6 (row-major) matrix");
-    constexpr uint32_t kSpatialDim = 6u;          // 6x6 spatial inertia.
-    constexpr uint32_t kMassRow = 3u;             // bottom-right 3x3 == mass*I.
-    return inertia.I[kMassRow * kSpatialDim + kMassRow];  // (3,3) == scalar mass.
-}
-
-// Resolves a GLOBAL link index to its (diagonal_inertia, inertial_frame) by
-// walking the articulations in concatenation order -- the SAME resolution
-// nuka_world_set_link_mass uses to reproduce the global-link layout
-// BuildArticulationHostState emits. Returns false if out of range.
-bool ResolveLinkInertiaParams(const articulation::ArticulationHostState& host,
-                              uint32_t link_index,
-                              nuka::math::Vec3* diagonal_inertia,
-                              nuka::math::Transform* inertial_frame) {
-    uint32_t global = 0u;
-    for (const auto& topo : host.articulations) {
-        const uint32_t link_count =
-            static_cast<uint32_t>(topo.link_bodies.size());
-        if (link_index < global + link_count) {
-            const uint32_t local = link_index - global;
-            *diagonal_inertia = (local < topo.inertias.size())
-                                    ? topo.inertias[local]
-                                    : nuka::math::Vec3{0.0f, 0.0f, 0.0f};
-            *inertial_frame = (local < topo.inertial_frames.size())
-                                  ? topo.inertial_frames[local]
-                                  : nuka::math::Transform::Identity();
-            return true;
-        }
-        global += link_count;
-    }
-    return false;
-}
-
-// Snapshots the NOMINAL baseline ONCE (per-link mass, per-DOF armature,
-// gravity.z) so a repeated apply re-randomizes AROUND nominal (idempotent)
-// instead of compounding a random walk. Idempotent itself (guarded by
-// dr_baseline_captured).
-void CaptureNominalBaseline(nuka::c_abi::WorldRecord& record) {
-    if (record.dr_baseline_captured) {
-        return;
-    }
-    const auto& host = record.articulation_host;
-    const uint32_t total_links = host.TotalLinkCount();
-    record.dr_nominal_link_mass.resize(total_links);
-    for (uint32_t l = 0u; l < total_links && l < host.link_inertia.size(); ++l) {
-        record.dr_nominal_link_mass[l] = MassFromInertia(host.link_inertia[l]);
-    }
-    record.dr_nominal_joint_armature = host.joint_armature;  // per-DOF copy
-    record.dr_nominal_gravity_z = record.step_options.gravity.z;
-    // M9: the legacy batched contact step params are gone; contact friction lives
-    // on the nk Model material buckets. The DR friction multiplier has no host
-    // scalar to poke -> the nominal stays 0 (inert). M10 named gap (RL contact DR
-    // rebuilt on the nk world at M10).
-    record.dr_nominal_friction = 0.0f;
-    record.dr_baseline_captured = true;
-}
-
-// Applies the sampled per-episode randomization to the world's engine buffers.
-// Single-env (env_count == 1) is the tested contact-free diff-sim path. mass +
-// gravity are TAPE-VISIBLE (they change the contact-free ABA forward + gradient);
-// armature is present but inert in that forward; friction/restitution have no
-// contact buffer here (sampled into `sampled` for RL completeness, inert). See
-// nuka_noise.h for the full per-param buffer mapping.
 nuka_result_t ApplyPerEpisodeRandomization(
     nuka::c_abi::WorldRecord& record,
     const noise::DomainRandomizationConfig& cfg) {
-    if (!cfg.enabled) {
-        return NUKA_RESULT_OK;  // byte no-op -> oracle safe
-    }
-    if (!record.world || record.articulation_host.TotalLinkCount() == 0u) {
-        return NUKA_RESULT_NOT_SUPPORTED;  // no link inertia to scale
-    }
-    if (record.device == nullptr) {
-        return NUKA_RESULT_NULL_HANDLE;
-    }
-    CaptureNominalBaseline(record);
+    if (!cfg.enabled) return NUKA_RESULT_OK;
+    if (!record.world || record.articulation_host.TotalLinkCount() == 0u)
+        return NUKA_RESULT_NOT_SUPPORTED;
+    if (record.device == nullptr) return NUKA_RESULT_NULL_HANDLE;
 
-    auto& host = record.articulation_host;
-    // The host mirror is SINGLE-ENV (CaptureArticulationHostMirror cooks the first
-    // articulation only); the live nk arena LinkInertia/JointArmature fields are
-    // env-replicated (links_per_env * env_count). The DR multiplier is per-env, so
-    // we iterate the arena's full env-major span: per-env link count == the host
-    // mirror's link count, which is the env-major tile stride.
-    const uint32_t links_per_env = host.TotalLinkCount();
-    const uint32_t env_count = (record.env_count == 0u) ? 1u : record.env_count;
-    const uint32_t total_links = links_per_env * env_count;
+    auto params = nuka::c_abi::BuildDomainRandomizationParams(record, cfg, false);
+    params.selection_mode = static_cast<uint32_t>(nuka::phi::EnvSelectionMode::All);
+    const nuka::phi::Status status = record.world->ApplyDomainRandomization(params);
+    if (status != nuka::phi::Status::Ok) return nuka::c_abi::MapStatusToResult(status);
+    const nuka::phi::Status sync_status = record.world->Synchronize();
+    if (sync_status != nuka::phi::Status::Ok) return nuka::c_abi::MapStatusToResult(sync_status);
 
-    const auto stream = nuka::phi::CudaBackendMainStream(
-        reinterpret_cast<nuka::phi::CudaBackend*>(record.world->Backend()));
-    const int device_id = record.device->device_id;
-    nuka::phi::ScopedDeviceGuard guard(device_id);
-
-    auto* device_inertia =
-        record.world->FieldPtr<articulation::LinkSpatialInertia>(
-            nuka::nk::FieldId::LinkInertia);
-
-    // --- mass: rebuild each link's spatial inertia from nominal*mult ----------
-    // Per-env multiplier; applied to every link in that env replica. The host
-    // mirror + nominal baseline are SINGLE-ENV (indexed by `local`); the live nk
-    // arena LinkInertia field is env-replicated (indexed by the global `link`).
-    for (uint32_t env = 0u; env < env_count; ++env) {
-        const noise::SampledRandomization sampled =
-            noise::SampleEpisodeRandomization(cfg, env);
-        for (uint32_t local = 0u; local < links_per_env; ++local) {
-            const uint32_t link = env * links_per_env + local;
-            if (link >= total_links || local >= host.link_inertia.size()) {
-                continue;
-            }
-            const float nominal =
-                (local < record.dr_nominal_link_mass.size())
-                    ? record.dr_nominal_link_mass[local]
-                    : MassFromInertia(host.link_inertia[local]);
-            const float new_mass = nominal * sampled.mass_multiplier;
-            if (!(new_mass > 0.0f)) {
-                continue;  // MakeSpatialInertia zeroes a non-positive mass
-            }
-            nuka::math::Vec3 diag{0.0f, 0.0f, 0.0f};
-            nuka::math::Transform frame = nuka::math::Transform::Identity();
-            if (!ResolveLinkInertiaParams(host, local, &diag, &frame)) {
-                continue;
-            }
-            const articulation::LinkSpatialInertia new_inertia =
-                articulation::MakeSpatialInertia(new_mass, diag, frame);
-            host.link_inertia[local] = new_inertia;
-            if (device_inertia != nullptr) {
-                cudaError_t copy_status = cudaMemcpyAsync(
-                    device_inertia + link, &new_inertia,
-                    sizeof(articulation::LinkSpatialInertia),
-                    cudaMemcpyHostToDevice, stream);
-                if (copy_status != cudaSuccess) {
-                    return NUKA_RESULT_INTERNAL;
-                }
-            }
-        }
-    }
-
-    // --- joint armature: nominal + offset, per-link (env-tiled) --------------
-    // The arena JointArmature field is per:link (env-replicated). The host mirror
-    // + nominal baseline are single-env (indexed by `local`); both stay in sync.
-    auto* device_armature =
-        record.world->FieldPtr<float>(nuka::nk::FieldId::JointArmature);
-    if (!host.joint_armature.empty() && device_armature != nullptr) {
-        const uint32_t dof_per_env =
-            static_cast<uint32_t>(host.joint_armature.size());
-        bool armature_changed = false;
-        for (uint32_t env = 0u; env < env_count; ++env) {
-            const noise::SampledRandomization sampled =
-                noise::SampleEpisodeRandomization(cfg, env);
-            for (uint32_t local = 0u; local < dof_per_env; ++local) {
-                const float nominal_n =
-                    (local < record.dr_nominal_joint_armature.size())
-                        ? record.dr_nominal_joint_armature[local]
-                        : 0.0f;
-                const float value = nominal_n + sampled.joint_armature_offset;
-                host.joint_armature[local] = value;  // single-env mirror sync
-                const uint32_t dof = env * dof_per_env + local;
-                cudaError_t copy_status = cudaMemcpyAsync(
-                    device_armature + dof, &value, sizeof(float),
-                    cudaMemcpyHostToDevice, stream);
-                if (copy_status != cudaSuccess) {
-                    return NUKA_RESULT_INTERNAL;
-                }
-                armature_changed = true;
-            }
-        }
-        (void)armature_changed;
-    }
-
-    // --- gravity.z: nominal + offset (one world scalar; env 0's sample) ------
-    // Gravity is a single world property -> the SAME offset applies to all envs
-    // (it cannot be per-env); the live world and the step options take it.
-    {
-        const noise::SampledRandomization sampled =
-            noise::SampleEpisodeRandomization(cfg, 0u);
-        nuka::math::Vec3 gravity = record.step_options.gravity;
-        gravity.z = record.dr_nominal_gravity_z + sampled.gravity_z_offset;
-        const nuka::phi::Status status = record.world->SetGravity(gravity);
-        if (status != nuka::phi::Status::Ok) return nuka::c_abi::MapStatusToResult(status);
-        record.step_options.gravity = gravity;
-    }
-
-    cudaStreamSynchronize(stream);
+    const noise::SampledRandomization sampled = noise::SampleEpisodeRandomization(cfg, 0u);
+    record.step_options.gravity.z = record.dr_nominal_gravity_z + sampled.gravity_z_offset;
     return NUKA_RESULT_OK;
 }
 
 }  // namespace
+
+namespace nuka::c_abi {
+
+phi::ApplyDomainRandomizationParams BuildDomainRandomizationParams(
+    WorldRecord& record, const sensor::noise::DomainRandomizationConfig& cfg,
+    bool advance_episode) {
+    if (!record.dr_baseline_captured) {
+        record.dr_nominal_gravity_z = record.step_options.gravity.z;
+        record.dr_baseline_captured = true;
+    }
+    phi::ApplyDomainRandomizationParams p{};
+    p.param_mask = phi::kDrLinkMass | phi::kDrJointArmature |
+                   phi::kDrContactFriction | phi::kDrContactSolref |
+                   phi::kDrEnvGravity | phi::kDrRigidBodyMass;
+    p.inertia_scale_mode = 0u;
+    p.advance_episode = advance_episode ? 1u : 0u;
+    p.enable_per_env_gravity = 1u;
+    p.seed = cfg.seed;
+    p.mass_mul = {cfg.mass_multiplier.lo, cfg.mass_multiplier.hi};
+    p.friction_mul = {cfg.friction_multiplier.lo, cfg.friction_multiplier.hi};
+    p.spin_roll_mul = {cfg.friction_multiplier.lo, cfg.friction_multiplier.hi};
+    p.restitution_off = {cfg.restitution_offset.lo, cfg.restitution_offset.hi};
+    p.solref_timeconst_mul = {1.0f, 1.0f};
+    p.armature_off = {cfg.joint_armature_offset.lo, cfg.joint_armature_offset.hi};
+    p.gravity_z_off = {cfg.gravity_z_offset.lo, cfg.gravity_z_offset.hi};
+    p.nominal_gravity[0] = record.step_options.gravity.x;
+    p.nominal_gravity[1] = record.step_options.gravity.y;
+    p.nominal_gravity[2] = record.dr_nominal_gravity_z;
+    return p;
+}
+
+}  // namespace nuka::c_abi
 
 extern "C" {
 
@@ -418,6 +269,41 @@ nuka_result_t nuka_world_apply_domain_randomization(nuka_world_handle world) {
     }
     try {
         return ApplyPerEpisodeRandomization(*record, record->dr_config);
+    } catch (const std::bad_alloc&) {
+        return NUKA_RESULT_OUT_OF_MEMORY;
+    } catch (const std::exception& error) {
+        return nuka::c_abi::MapExceptionToResult(error);
+    } catch (...) {
+        return NUKA_RESULT_INTERNAL;
+    }
+}
+
+nuka_result_t nuka_world_apply_domain_randomization_mask_device(
+    nuka_world_handle world,
+    const void* device_mask_ptr,
+    uint32_t env_count,
+    nuka_mask_dtype_t mask_dtype,
+    void* external_stream) {
+    auto* record = nuka::c_abi::WorldTable().Get(world);
+    if (record == nullptr) return NUKA_RESULT_NULL_HANDLE;
+    if (!record->world) return NUKA_RESULT_NOT_SUPPORTED;
+    if (env_count != record->world->EnvCount() ||
+        (mask_dtype != NUKA_MASK_U8 && mask_dtype != NUKA_MASK_I32)) {
+        return NUKA_RESULT_INVALID_ARG;
+    }
+    if (!record->dr_config.enabled) return NUKA_RESULT_OK;
+    try {
+        auto params = nuka::c_abi::BuildDomainRandomizationParams(*record, record->dr_config, true);
+        if (device_mask_ptr == nullptr) {
+            params.selection_mode = static_cast<uint32_t>(nuka::phi::EnvSelectionMode::All);
+            params.external_mask = nullptr;
+        } else {
+            params.selection_mode = static_cast<uint32_t>(nuka::phi::EnvSelectionMode::DeviceMask);
+            params.external_mask = device_mask_ptr;
+            params.mask_dtype = static_cast<uint32_t>(mask_dtype);
+        }
+        return nuka::c_abi::MapStatusToResult(
+            record->world->ApplyDomainRandomization(params, external_stream));
     } catch (const std::bad_alloc&) {
         return NUKA_RESULT_OUT_OF_MEMORY;
     } catch (const std::exception& error) {

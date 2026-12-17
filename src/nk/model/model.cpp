@@ -269,6 +269,21 @@ uint64_t ModelCapacities::ElementCount(FieldId id) const {
             return static_cast<uint64_t>(num_material_buckets) *
                    ModelMaterialBucket::kValueCount * env_count;
         }
+        if (id == FieldId::NominalLinkInertia || id == FieldId::NominalJointArmature ||
+            id == FieldId::NominalJointDamping || id == FieldId::NominalJointFrictionloss ||
+            id == FieldId::NominalDriveStiffness || id == FieldId::NominalDriveDamping ||
+            id == FieldId::NominalDriveForceLimit) {
+            return links_per_env;
+        }
+        if (id == FieldId::NominalMatBuckets) {
+            return static_cast<uint64_t>(num_material_buckets) * ModelMaterialBucket::kValueCount;
+        }
+        if (id == FieldId::NominalBodyInvMass || id == FieldId::NominalBodyInvInertia) {
+            return bodies_per_env;
+        }
+        if (id == FieldId::StepControlBlock) {
+            return 16u;
+        }
         if (id == FieldId::FootShape) return uint64_t{foot_shape_count} * 5u;
         // L1-c: FieldId::UnionSlots staging size was DELETED with the field.
         if (id == FieldId::HullVerts) {
@@ -1292,6 +1307,61 @@ void Model::StageModelField(FieldId id, const Segment& seg,
             if (!tendon_actuators.empty())
                 std::memcpy(dst, tendon_actuators.data(), tendon_actuators.size() * sizeof(TendonActuatorDesc));
             break;
+        case FieldId::NominalLinkInertia: {
+            for (uint32_t l = 0u; l < L; ++l) {
+                if ((static_cast<size_t>(l) + 1u) * kSpatialInertiaFloats <=
+                    a.link_inertia_spatial.size()) {
+                    std::memcpy(dst + static_cast<size_t>(l) * kSpatialInertiaBytes,
+                                a.link_inertia_spatial.data() +
+                                    static_cast<size_t>(l) * kSpatialInertiaFloats,
+                                kSpatialInertiaBytes);
+                }
+            }
+            break;
+        }
+        case FieldId::NominalJointArmature:
+            StampPerLink(dst, a.joint_armature, L, 1u, sizeof(float));
+            break;
+        case FieldId::NominalJointDamping:
+            StampPerLink(dst, a.joint_damping, L, 1u, sizeof(float));
+            break;
+        case FieldId::NominalJointFrictionloss:
+            StampPerLink(dst, a.joint_frictionloss, L, 1u, sizeof(float));
+            break;
+        case FieldId::NominalDriveStiffness:
+            StampPerLink(dst, hold_drives.stiffness, L, 1u, sizeof(float));
+            break;
+        case FieldId::NominalDriveDamping:
+            StampPerLink(dst, hold_drives.damping, L, 1u, sizeof(float));
+            break;
+        case FieldId::NominalDriveForceLimit:
+            StampPerLink(dst, hold_drives.force_limits, L, 1u, sizeof(float));
+            break;
+        case FieldId::NominalMatBuckets: {
+            auto* out = reinterpret_cast<float*>(dst);
+            const uint32_t stride = ModelMaterialBucket::kValueCount;
+            for (uint32_t b = 0u; b < capacities.num_material_buckets && b < material_buckets.size(); ++b) {
+                ModelMaterialBucket canonical = material_buckets[b];
+                (void)CanonicalizeContactProfileForUpload(material_buckets[b], &canonical);
+                std::memcpy(out + static_cast<size_t>(b) * stride, canonical.values,
+                            stride * sizeof(float));
+            }
+            break;
+        }
+        case FieldId::NominalBodyInvMass: {
+            auto* out = reinterpret_cast<float*>(dst);
+            for (uint32_t b = 0u; b < capacities.bodies_per_env && b < body_init.size(); ++b) {
+                out[b] = body_init[b].inv_mass;
+            }
+            break;
+        }
+        case FieldId::NominalBodyInvInertia: {
+            auto* out = reinterpret_cast<math::Vec3*>(dst);
+            for (uint32_t b = 0u; b < capacities.bodies_per_env && b < body_init.size(); ++b) {
+                out[b] = body_init[b].inv_inertia;
+            }
+            break;
+        }
         default:
             // Unpopulated model sections: deterministic 0.
             break;
@@ -1428,12 +1498,22 @@ void BindModelPointer(phi::ModelView& v, FieldId id, void* p) {
         case FieldId::VbdCoarseChildOffsets: v.vbd_coarse_child_offsets = static_cast<uint32_t*>(p); break;
         case FieldId::VbdCoarseChildren:     v.vbd_coarse_children = static_cast<uint32_t*>(p); break;
         case FieldId::VbdCoarseChildWeights: v.vbd_coarse_child_weights = static_cast<float*>(p); break;
-        case FieldId::LoopConstraints:       v.loop_constraints = static_cast<uint32_t*>(p); break;
-        case FieldId::TendonSites:           v.tendon_sites = static_cast<TendonSiteDesc*>(p); break;
-        case FieldId::TendonWrapGeoms:       v.tendon_wrap_geoms = static_cast<TendonWrapGeomDesc*>(p); break;
-        case FieldId::TendonPathItems:       v.tendon_path_items = static_cast<TendonPathItem*>(p); break;
-        case FieldId::TendonDescs:           v.tendon_descs = static_cast<TendonDesc*>(p); break;
-        case FieldId::TendonActuators:       v.tendon_actuators = static_cast<TendonActuatorDesc*>(p); break;
+        case FieldId::LoopConstraints:          v.loop_constraints = static_cast<uint32_t*>(p); break;
+        case FieldId::TendonSites:              v.tendon_sites = static_cast<TendonSiteDesc*>(p); break;
+        case FieldId::TendonWrapGeoms:          v.tendon_wrap_geoms = static_cast<TendonWrapGeomDesc*>(p); break;
+        case FieldId::TendonPathItems:          v.tendon_path_items = static_cast<TendonPathItem*>(p); break;
+        case FieldId::TendonDescs:              v.tendon_descs = static_cast<TendonDesc*>(p); break;
+        case FieldId::TendonActuators:          v.tendon_actuators = static_cast<TendonActuatorDesc*>(p); break;
+        case FieldId::NominalLinkInertia:       v.nominal_link_inertia = static_cast<Mat36*>(p); break;
+        case FieldId::NominalJointArmature:     v.nominal_joint_armature = static_cast<float*>(p); break;
+        case FieldId::NominalJointDamping:      v.nominal_joint_damping = static_cast<float*>(p); break;
+        case FieldId::NominalJointFrictionloss: v.nominal_joint_frictionloss = static_cast<float*>(p); break;
+        case FieldId::NominalDriveStiffness:    v.nominal_drive_stiffness = static_cast<float*>(p); break;
+        case FieldId::NominalDriveDamping:      v.nominal_drive_damping = static_cast<float*>(p); break;
+        case FieldId::NominalDriveForceLimit:   v.nominal_drive_force_limit = static_cast<float*>(p); break;
+        case FieldId::NominalMatBuckets:        v.nominal_mat_buckets = static_cast<float*>(p); break;
+        case FieldId::NominalBodyInvMass:       v.nominal_body_inv_mass = static_cast<float*>(p); break;
+        case FieldId::NominalBodyInvInertia:    v.nominal_body_inv_inertia = static_cast<math::Vec3*>(p); break;
         default: break;  // a data-owned field id: not a ModelView member.
     }
 }

@@ -325,7 +325,8 @@ __device__ inline void JointVelocity(const ArticulationDeviceState& state, uint3
 template <bool Packed = false>
 __device__ inline void PrepareArticulationKinematics(ArticulationDeviceState state,
     const nk::Spatial6* __restrict__ link_wrench, uint32_t apply_link_wrench, ArticulationTreeView tree,
-    LinkSpatialTransform* transforms) {
+    LinkSpatialTransform* transforms, LinkSpatialVel* velocity_bias_out,
+    LinkBiasForce* bias_force_out) {
     using Group = TreeGroup<Packed>;
     const uint32_t articulation = Group::Index();
     if (articulation >= state.articulation_count) {
@@ -342,7 +343,7 @@ __device__ inline void PrepareArticulationKinematics(ArticulationDeviceState sta
             Zero6(state.joint_motion_subspace[link].s);
             float velocity_bias[6];
             Zero6(velocity_bias);
-            ArrayToSpatial(velocity_bias, &state.link_velocity_bias[link]);
+            ArrayToSpatial(velocity_bias, &velocity_bias_out[local]);
             continue;
         }
         transforms[local] = JointTransform(state, link);
@@ -376,7 +377,7 @@ __device__ inline void PrepareArticulationKinematics(ArticulationDeviceState sta
 
             float velocity_bias[6];
             MotionCross(velocity, joint_velocity, velocity_bias);
-            ArrayToSpatial(velocity_bias, &state.link_velocity_bias[link]);
+            ArrayToSpatial(velocity_bias, &velocity_bias_out[local]);
         }
         Group::Sync();
     }
@@ -389,7 +390,7 @@ __device__ inline void PrepareArticulationKinematics(ArticulationDeviceState sta
         float bias_force[6];
         ForceCross(velocity, inertia_velocity, bias_force);
         if (apply_link_wrench != 0u) SubtractLinkWrench(state, link, link_wrench, bias_force);
-        ArrayToForce(bias_force, &state.link_bias_force[link]);
+        ArrayToForce(bias_force, &bias_force_out[local]);
     }
     Group::Sync();
 }

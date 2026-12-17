@@ -11,6 +11,7 @@
 #include "core/checked_size.hpp"
 #include "nk/model/generated/dlpack_table.hpp"
 #include "nk/model/model.hpp"
+#include "nk/readout/energy_ledger.hpp"
 #include "phi/op_access.hpp"
 
 namespace nuka::nk {
@@ -32,6 +33,7 @@ bool IsCrossStepScratch(FieldId field) {
         case FieldId::ContactRowExtent:
         case FieldId::ContactCacheExtent:
         case FieldId::BodyWorldInvInertia:
+        case FieldId::MpmSortScratch:
             return true;
         default:
             return false;
@@ -60,7 +62,6 @@ bool IsAliasableTransientScratch(FieldId field) {
         case FieldId::CrbaScratch:
         case FieldId::LinkXup:
         case FieldId::LinkCompositeInertia:
-        case FieldId::LinkAcceleration:
         case FieldId::LinkVelocityBias:
         case FieldId::LinkBiasForce:
         case FieldId::JointMotionSubspace:
@@ -71,6 +72,10 @@ bool IsAliasableTransientScratch(FieldId field) {
         case FieldId::ControlTaskMap:
         case FieldId::ControlScratch:
         case FieldId::ArticulationBias:
+        case FieldId::BodyAabbLo:
+        case FieldId::BodyAabbHi:
+        case FieldId::PairCount:
+        case FieldId::CandidatePairs:
         case FieldId::LbvhNodes:
         case FieldId::LbvhMorton:
         case FieldId::LbvhIndex:
@@ -81,6 +86,7 @@ bool IsAliasableTransientScratch(FieldId field) {
         case FieldId::PairSampleChunks:
         case FieldId::ParticleSurfaceNodes:
         case FieldId::ParticleSurfaceEdgeNodes:
+        case FieldId::ParticleSurfaceMaxSpeed:
         case FieldId::OgcSourceOffsets:
         case FieldId::ContactCacheScratch:
         case FieldId::ContactCacheSnapshotPair:
@@ -92,10 +98,6 @@ bool IsAliasableTransientScratch(FieldId field) {
         case FieldId::ContactCacheCurrentOwner:
         case FieldId::ContactCacheOldKeep:
         case FieldId::BlockDescentScratch:
-        case FieldId::MpmSortScratch:
-        case FieldId::MpmGridCellKey:
-        case FieldId::MpmGridPartIdx:
-        case FieldId::MpmParticleStress:
         case FieldId::ContactIndexScratch:
         case FieldId::ActiveRowIds:
         case FieldId::ActiveRowCount:
@@ -105,7 +107,6 @@ bool IsAliasableTransientScratch(FieldId field) {
         case FieldId::LinkContactEnd:
         case FieldId::EnergySplitMatrix:
         case FieldId::EnergySplitForward:
-        case FieldId::EnergyLedgerSum:
             return true;
         default:
             return false;
@@ -127,16 +128,23 @@ OpFieldTouch TouchOfOp(FieldId field, const phi::OpCall& call) {
     const phi::NkOp op = call.op;
     switch (field) {
         case FieldId::CrbaScratch:
+            if (op == phi::NkOp::MimicReduce || op == phi::NkOp::ReferenceWeights) return {true, true};
+            return {};
         case FieldId::LinkXup:
-        case FieldId::LinkCompositeInertia:
-        case FieldId::LinkAcceleration:
-        case FieldId::LinkVelocityBias:
         case FieldId::LinkBiasForce:
         case FieldId::JointMotionSubspace:
+            if (op == phi::NkOp::ApplyDrives || op == phi::NkOp::ArticulationDynamics ||
+                op == phi::NkOp::ReferenceWeights)
+                return {true, true};
+            return {};
+        case FieldId::LinkCompositeInertia:
+        case FieldId::LinkVelocityBias:
+            if (op == phi::NkOp::ArticulationDynamics || op == phi::NkOp::ReferenceWeights)
+                return {true, true};
+            return {};
         case FieldId::ArticulationBias:
             if (op == phi::NkOp::ArticulationDynamics) return {true, true};
-            if (op == phi::NkOp::ApplyDynamicsDrives || op == phi::NkOp::ReferenceWeights)
-                return {true, true};
+            if (op == phi::NkOp::ApplyDynamicsDrives) return {false, true};
             return {};
         case FieldId::ControlMass:
         case FieldId::ControlFactor:
@@ -145,6 +153,22 @@ OpFieldTouch TouchOfOp(FieldId field, const phi::OpCall& call) {
         case FieldId::ControlTaskMap:
         case FieldId::ControlScratch:
             if (op == phi::NkOp::ApplyDynamicsDrives) return {true, true};
+            return {};
+        case FieldId::BodyAabbLo:
+        case FieldId::BodyAabbHi:
+            if (op == phi::NkOp::BuildAabbs) return {true, true};
+            if (op == phi::NkOp::LbvhBuild || op == phi::NkOp::LbvhQueryPairs ||
+                op == phi::NkOp::NarrowphasePrimitives || op == phi::NkOp::NarrowphaseSdf ||
+                op == phi::NkOp::NarrowphaseBodyParticle || op == phi::NkOp::OgcDetect)
+                return {false, true};
+            return {};
+        case FieldId::PairCount:
+        case FieldId::CandidatePairs:
+            if (op == phi::NkOp::LbvhQueryPairs) return {true, true};
+            if (op == phi::NkOp::NarrowphasePrimitives || op == phi::NkOp::NarrowphaseHeightfield ||
+                op == phi::NkOp::NarrowphaseSdf || op == phi::NkOp::NarrowphaseBodyParticle ||
+                op == phi::NkOp::OgcDetect)
+                return {false, true};
             return {};
         case FieldId::LbvhNodes:
         case FieldId::LbvhMorton:
@@ -169,6 +193,7 @@ OpFieldTouch TouchOfOp(FieldId field, const phi::OpCall& call) {
             return {};
         case FieldId::ParticleSurfaceNodes:
         case FieldId::ParticleSurfaceEdgeNodes:
+        case FieldId::ParticleSurfaceMaxSpeed:
             if (op == phi::NkOp::RefitParticleSurfaces) return {true, true};
             if (op == phi::NkOp::NarrowphaseBodyParticle || op == phi::NkOp::OgcDetect ||
                 op == phi::NkOp::MpmExchange)
@@ -187,23 +212,35 @@ OpFieldTouch TouchOfOp(FieldId field, const phi::OpCall& call) {
         case FieldId::ContactCacheSnapshotNormal:
         case FieldId::ContactCacheSnapshotMaterial:
         case FieldId::ContactCacheSnapshotAge:
+            if (op == phi::NkOp::ContactWarmStart) {
+                const auto* ws = static_cast<const phi::ContactWarmStartParams*>(call.params);
+                if (ws != nullptr && ws->phase == 0u) return {};
+                return {true, true};
+            }
+            return {};
         case FieldId::ContactCacheCurrentOwner:
         case FieldId::ContactCacheOldKeep:
-            if (op == phi::NkOp::ContactWarmStart) return {true, true};
+            if (op == phi::NkOp::ContactWarmStart) {
+                const auto* ws = static_cast<const phi::ContactWarmStartParams*>(call.params);
+                if (ws == nullptr) return {false, true};
+                return ws->phase == 0u ? OpFieldTouch{true, true} : OpFieldTouch{false, true};
+            }
             return {};
         case FieldId::BlockDescentScratch:
             if (op == phi::NkOp::BlockDescentSolve) return {true, true};
-            if (op == phi::NkOp::ContactRefresh || op == phi::NkOp::RecordTelemetry)
+            if (op == phi::NkOp::RecordTelemetry || op == phi::NkOp::ReadoutContactWrench ||
+                op == phi::NkOp::IntegratePosition)
                 return {false, true};
-            return {};
-        case FieldId::MpmSortScratch:
-            if (op == phi::NkOp::MpmPredict || op == phi::NkOp::MpmCommit) return {true, true};
-            return {};
-        case FieldId::MpmGridCellKey:
-        case FieldId::MpmGridPartIdx:
-        case FieldId::MpmParticleStress:
-            if (op == phi::NkOp::MpmPredict) return {true, true};
-            if (op == phi::NkOp::MpmExchange || op == phi::NkOp::MpmCommit) return {false, true};
+            if (op == phi::NkOp::ReadoutEnergyLedger) {
+                const auto* e = static_cast<const phi::ReadoutEnergyLedgerParams*>(call.params);
+                if (e != nullptr && (e->stage == EnergyStage::Begin || e->stage == EnergyStage::Free))
+                    return {};
+                return {false, true};
+            }
+            if (op == phi::NkOp::ContactWarmStart) {
+                const auto* ws = static_cast<const phi::ContactWarmStartParams*>(call.params);
+                return (ws == nullptr || ws->phase != 0u) ? OpFieldTouch{false, true} : OpFieldTouch{};
+            }
             return {};
         case FieldId::ContactIndexScratch:
         case FieldId::ActiveRowIds:
@@ -218,7 +255,6 @@ OpFieldTouch TouchOfOp(FieldId field, const phi::OpCall& call) {
             return {};
         case FieldId::EnergySplitMatrix:
         case FieldId::EnergySplitForward:
-        case FieldId::EnergyLedgerSum:
             if (op == phi::NkOp::ReadoutEnergyLedger) return {true, true};
             return {};
         default:
@@ -274,6 +310,15 @@ std::vector<FieldEpisode> ExtractEpisodes(FieldId field, const phi::OpCall* call
                                           int call_count, bool* well_formed) {
     std::vector<FieldEpisode> episodes;
     *well_formed = true;
+    // Multi-substep contact anchors live inside block_descent_scratch across detection intervals.
+    if (field == FieldId::BlockDescentScratch) {
+        for (int i = 0; i < call_count; ++i) {
+            if (calls[i].op == phi::NkOp::ContactRefresh) {
+                *well_formed = false;
+                return {};
+            }
+        }
+    }
     for (int i = 0; i < call_count; ++i) {
         const OpFieldTouch touch = TouchOfOp(field, calls[i]);
         if (!touch.writes && !touch.reads) continue;

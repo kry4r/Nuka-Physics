@@ -448,6 +448,7 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         // Free-body loads are applied once before the shared contact solve.
         p_int_vel_.total_body_count = cap.bodies_per_env * env_count;
         p_int_vel_.clear_body_forces = 1u;
+        p_int_vel_.bodies_per_env = cap.bodies_per_env;
         add(phi::NkOp::IntegrateVelocity, &p_int_vel_);
     }
 
