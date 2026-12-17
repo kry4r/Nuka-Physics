@@ -8,10 +8,12 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "nk/model/contact_capacity.hpp"
+#include "nk/model/spatial_tendon.hpp"
 #include "runtime/articulation/articulation_cooker.hpp"
 #include "runtime/articulation/articulation_state.hpp"
 #include "scene/ecs/components.hpp"
@@ -146,6 +148,294 @@ uint32_t PairBucketFor(const CookedBlob& blob, const CookedExplicitPair& pair,
     buckets.push_back(row);
     names.push_back(name);
     return static_cast<uint32_t>(buckets.size() - 1u);
+}
+
+// Cooks spatial/fixed tendons, wrap geoms, rest lengths, and tendon actuators into the model.
+void CookSpatialTendons(const SceneIR& scene, const CookedBlob& blob, nk::Model& model) {
+    if (scene.SpatialTendons().empty()) return;
+    auto& cap = model.capacities;
+    const auto resolve_body = [&](BodyId body_id, uint32_t& owner_kind, uint32_t& owner_index,
+                                  uint32_t& link_index, math::Transform& rest_pose) {
+        owner_kind = nk::kNkSideStatic;
+        owner_index = ~uint32_t(0);
+        link_index = ~uint32_t(0);
+        rest_pose = math::Transform::Identity();
+        if (body_id == kInvalidBody) return;
+        if (body_id >= blob.body_count)
+            throw std::runtime_error("CookSpatialTendons: site or wrap geom references invalid body");
+        if (body_id < model.body_to_link.size() && model.body_to_link[body_id] != ~uint32_t(0)) {
+            owner_kind = nk::kNkSideArtic;
+            link_index = model.body_to_link[body_id];
+            owner_index = body_id < model.body_to_articulation.size() ? model.body_to_articulation[body_id] : 0u;
+            if (link_index < model.articulation.initial_link_pose.size())
+                rest_pose = model.articulation.initial_link_pose[link_index];
+            return;
+        }
+        if (body_id < blob.bodies.poses.size()) rest_pose = blob.bodies.poses[body_id];
+        const bool is_static = body_id < blob.bodies.is_static.size() && blob.bodies.is_static[body_id] != 0u;
+        if (!is_static) {
+            owner_kind = nk::kNkSideRigid;
+            owner_index = body_id;
+        }
+    };
+
+    model.tendon_sites.clear();
+    model.tendon_sites.reserve(scene.SiteCount());
+    std::vector<math::Vec3> site_rest_world(scene.SiteCount());
+    for (size_t i = 0; i < scene.SiteCount(); ++i) {
+        const SiteRecord& s = scene.Sites()[i];
+        nk::TendonSiteDesc desc{};
+        math::Transform body_rest = math::Transform::Identity();
+        resolve_body(s.body_id, desc.owner_kind, desc.owner_index, desc.link_index, body_rest);
+        if (desc.owner_kind == nk::kNkSideStatic) {
+            desc.local_pos = body_rest.TransformPoint(s.local_transform.position);
+            site_rest_world[i] = desc.local_pos;
+        } else {
+            desc.local_pos = s.local_transform.position;
+            site_rest_world[i] = body_rest.TransformPoint(s.local_transform.position);
+        }
+        model.tendon_sites.push_back(desc);
+    }
+
+    std::unordered_map<ShapeId, uint32_t> shape_to_wrap;
+    std::vector<math::Transform> wrap_rest_world;
+    auto intern_wrap_geom = [&](ShapeId shape_id) -> uint32_t {
+        if (const auto it = shape_to_wrap.find(shape_id); it != shape_to_wrap.end()) return it->second;
+        if (shape_id >= scene.ShapeCount())
+            throw std::runtime_error("CookSpatialTendons: wrap geom ShapeId out of range");
+        const CollisionShapeRecord& sh = scene.GetShape(shape_id);
+        if (sh.type != ShapeType::Sphere && sh.type != ShapeType::Cylinder)
+            throw std::runtime_error("CookSpatialTendons: wrap geom must be Sphere or Cylinder");
+        if (!std::isfinite(sh.radius) || !(sh.radius > 0.0f))
+            throw std::runtime_error("CookSpatialTendons: wrap geom radius must be finite and positive");
+        nk::TendonWrapGeomDesc g{};
+        g.geom_kind = sh.type == ShapeType::Sphere ? nk::kTendonWrapSphere : nk::kTendonWrapCylinder;
+        math::Transform body_rest = math::Transform::Identity();
+        resolve_body(sh.body_id, g.owner_kind, g.owner_index, g.link_index, body_rest);
+        const math::Transform world_rest = body_rest * sh.local_transform;
+        g.local_pose = g.owner_kind == nk::kNkSideStatic ? world_rest : sh.local_transform;
+        g.radius = sh.radius;
+        g.half_length = sh.half_height;
+        const uint32_t idx = static_cast<uint32_t>(model.tendon_wrap_geoms.size());
+        model.tendon_wrap_geoms.push_back(g);
+        wrap_rest_world.push_back(world_rest);
+        shape_to_wrap[shape_id] = idx;
+        return idx;
+    };
+
+    uint32_t row_cursor = 0u;
+    bool any_dual_artic = false;
+    bool any_rigid = false;
+    model.tendon_path_items.clear();
+    model.tendon_descs.clear();
+    model.tendon_descs.reserve(scene.SpatialTendonCount());
+
+    for (const TendonRecord& rec : scene.SpatialTendons()) {
+        nk::TendonDesc desc{};
+        desc.kind = rec.kind == TendonKind::Spatial ? nk::kTendonKindSpatial : nk::kTendonKindFixed;
+        desc.item_offset = static_cast<uint32_t>(model.tendon_path_items.size());
+        desc.item_count = static_cast<uint32_t>(rec.items.size());
+
+        auto register_owner = [&](uint32_t kind, uint32_t index) {
+            if (kind == nk::kNkSideStatic) return;
+            if (desc.owner_a_kind == kind && desc.owner_a_index == index) return;
+            if (desc.owner_b_kind == kind && desc.owner_b_index == index) return;
+            if (desc.owner_a_kind == nk::kNkSideStatic) {
+                desc.owner_a_kind = kind;
+                desc.owner_a_index = index;
+            } else if (desc.owner_b_kind == nk::kNkSideStatic) {
+                desc.owner_b_kind = kind;
+                desc.owner_b_index = index;
+            } else {
+                throw std::runtime_error("CookSpatialTendons: tendon '" + rec.name +
+                                         "' couples more than two dynamic owners");
+            }
+        };
+
+        double rest_length = 0.0;
+        if (rec.kind == TendonKind::Spatial) {
+            bool has_prev = false;
+            bool has_geom = false;
+            nk::Vec3d prev_pos{};
+            uint32_t pending_geom = nk::kInvalidTendonIndex;
+            uint32_t pending_side = nk::kInvalidTendonIndex;
+            double divisor = 1.0;
+
+            for (const TendonPathItemRecord& src : rec.items) {
+                nk::TendonPathItem item{};
+                if (src.kind == TendonItemKind::Site) {
+                    if (src.site_id >= model.tendon_sites.size())
+                        throw std::runtime_error("CookSpatialTendons: site index out of range");
+                    item.kind = nk::kTendonItemSite;
+                    item.index = src.site_id;
+                    const auto& sd = model.tendon_sites[src.site_id];
+                    register_owner(sd.owner_kind, sd.owner_index);
+                    const nk::Vec3d cur = nk::ToVec3d(site_rest_world[src.site_id]);
+                    if (has_prev) {
+                        const nk::TendonWrapGeomDesc* g = has_geom ? &model.tendon_wrap_geoms[pending_geom] : nullptr;
+                        const bool has_side = has_geom && pending_side != nk::kInvalidTendonIndex;
+                        const nk::Vec3d side_w = has_side ? nk::ToVec3d(site_rest_world[pending_side]) : nk::Vec3d{};
+                        const nk::SpatialWrapResult seg = nk::EvalSpatialSegment(
+                            prev_pos, cur, has_geom, has_geom ? g->geom_kind : 0u,
+                            has_geom ? wrap_rest_world[pending_geom] : math::Transform::Identity(),
+                            has_geom ? double(g->radius) : 0.0, has_side, side_w);
+                        rest_length += seg.length / divisor;
+                        has_geom = false;
+                    }
+                    prev_pos = cur;
+                    has_prev = true;
+                } else if (src.kind == TendonItemKind::Geom) {
+                    if (!has_prev || has_geom)
+                        throw std::runtime_error("CookSpatialTendons: wrap geom must lie between two sites");
+                    const uint32_t gidx = intern_wrap_geom(src.shape_id);
+                    item.kind = nk::kTendonItemGeom;
+                    item.index = gidx;
+                    item.side_site = src.side_site_id == kInvalidSite ? nk::kInvalidTendonIndex : src.side_site_id;
+                    if (item.side_site != nk::kInvalidTendonIndex && item.side_site >= model.tendon_sites.size())
+                        throw std::runtime_error("CookSpatialTendons: sidesite index out of range");
+                    const auto& gd = model.tendon_wrap_geoms[gidx];
+                    register_owner(gd.owner_kind, gd.owner_index);
+                    pending_geom = gidx;
+                    pending_side = item.side_site;
+                    has_geom = true;
+                } else if (src.kind == TendonItemKind::Pulley) {
+                    if (!std::isfinite(src.coef) || !(src.coef > 0.0f))
+                        throw std::runtime_error("CookSpatialTendons: pulley divisor must be positive");
+                    item.kind = nk::kTendonItemPulley;
+                    item.coef = src.coef;
+                    divisor = double(src.coef);
+                    has_prev = false;
+                    has_geom = false;
+                } else {
+                    throw std::runtime_error("CookSpatialTendons: spatial tendon cannot contain joint item");
+                }
+                model.tendon_path_items.push_back(item);
+            }
+        } else {
+            for (const TendonPathItemRecord& src : rec.items) {
+                if (src.kind != TendonItemKind::Joint || src.joint_id >= scene.JointCount())
+                    throw std::runtime_error("CookSpatialTendons: fixed tendon item must reference a valid joint");
+                const JointRecord& jr = scene.GetJoint(src.joint_id);
+                if (jr.type != JointType::Revolute && jr.type != JointType::Prismatic)
+                    throw std::runtime_error("CookSpatialTendons: fixed tendon requires scalar joints");
+                const uint32_t link = jr.child_body < model.body_to_link.size()
+                    ? model.body_to_link[jr.child_body] : ~uint32_t(0);
+                if (link == ~uint32_t(0))
+                    throw std::runtime_error("CookSpatialTendons: fixed tendon joint is not in an articulation");
+                const uint32_t artic = jr.child_body < model.body_to_articulation.size()
+                    ? model.body_to_articulation[jr.child_body] : 0u;
+                register_owner(nk::kNkSideArtic, artic);
+                nk::TendonPathItem item{};
+                item.kind = nk::kTendonItemJoint;
+                item.index = link;
+                item.coef = src.coef;
+                model.tendon_path_items.push_back(item);
+                const float q0 = link < model.articulation.initial_q.size() ? model.articulation.initial_q[link] : 0.0f;
+                rest_length += double(src.coef) * double(q0);
+            }
+        }
+
+        if (desc.owner_a_kind == nk::kNkSideRigid && desc.owner_b_kind == nk::kNkSideArtic) {
+            std::swap(desc.owner_a_kind, desc.owner_b_kind);
+            std::swap(desc.owner_a_index, desc.owner_b_index);
+        }
+        if (desc.owner_a_kind == nk::kNkSideArtic && desc.owner_b_kind == nk::kNkSideArtic) any_dual_artic = true;
+        if (desc.owner_a_kind == nk::kNkSideRigid || desc.owner_b_kind == nk::kNkSideRigid) any_rigid = true;
+
+        if (!std::isfinite(rec.stiffness) || rec.stiffness < 0.0f ||
+            !std::isfinite(rec.damping) || rec.damping < 0.0f ||
+            !std::isfinite(rec.frictionloss) || rec.frictionloss < 0.0f)
+            throw std::runtime_error("CookSpatialTendons: invalid tendon compliance or frictionloss");
+
+        desc.stiffness = rec.stiffness;
+        desc.damping = rec.damping;
+        desc.spring_length[0] = rec.spring_length[0] < 0.0f ? static_cast<float>(rest_length) : rec.spring_length[0];
+        desc.spring_length[1] = rec.spring_length[1] < 0.0f ? static_cast<float>(rest_length) : rec.spring_length[1];
+        if (!std::isfinite(desc.spring_length[0]) || !std::isfinite(desc.spring_length[1]) ||
+            desc.spring_length[0] > desc.spring_length[1])
+            throw std::runtime_error("CookSpatialTendons: invalid tendon springlength");
+
+        desc.range[0] = rec.range[0];
+        desc.range[1] = rec.range[1];
+        desc.margin = rec.margin;
+        desc.frictionloss = rec.frictionloss;
+        for (int k = 0; k < 2; ++k) {
+            desc.solref_limit[k] = rec.limit_reference.solref[k];
+            desc.solref_friction[k] = rec.friction_reference.solref[k];
+        }
+        for (int k = 0; k < 5; ++k) {
+            desc.solimp_limit[k] = rec.limit_reference.solimp[k];
+            desc.solimp_friction[k] = rec.friction_reference.solimp[k];
+        }
+
+        const bool mujoco_law = rec.law_source == constraint::LawSource::MuJoCo;
+        if (desc.stiffness > 0.0f || desc.damping > 0.0f) desc.flags |= nk::kTendonFlagHasElastic;
+        if (rec.unilateral_spring) desc.flags |= nk::kTendonFlagUnilateralSpring;
+        if (rec.limited) {
+            if (!std::isfinite(desc.range[0]) || !std::isfinite(desc.range[1]) || desc.range[0] > desc.range[1])
+                throw std::runtime_error("CookSpatialTendons: invalid tendon range");
+            desc.flags |= nk::kTendonFlagLimited;
+            if (mujoco_law) desc.flags |= nk::kTendonFlagMuJoCoLimit;
+        }
+        if (desc.frictionloss > 0.0f) {
+            desc.flags |= nk::kTendonFlagHasFriction;
+            if (mujoco_law) desc.flags |= nk::kTendonFlagMuJoCoFriction;
+        }
+
+        desc.row_offset = row_cursor;
+        desc.row_count = nk::CountTendonPassiveRows(desc.flags);
+        row_cursor += desc.row_count;
+        model.tendon_descs.push_back(desc);
+    }
+
+    model.tendon_actuators.clear();
+    model.initial_tendon_ctrl.clear();
+    for (const ActuatorRecord& act : scene.Actuators()) {
+        if (act.tendon_id == kInvalidTendon) continue;
+        if (act.tendon_id >= model.tendon_descs.size())
+            throw std::runtime_error("CookSpatialTendons: actuator references invalid tendon");
+        nk::TendonActuatorDesc ad{};
+        ad.tendon_index = act.tendon_id;
+        ad.row_offset = row_cursor++;
+        ad.gear = act.gear;
+        if (act.type == ActuatorType::Position) {
+            ad.mode = nk::kTendonActPosition;
+            ad.kp = std::max(act.gain, 0.0f);
+            ad.kv = std::isnan(act.damping) ? 0.0f : std::max(act.damping, 0.0f);
+        } else if (act.type == ActuatorType::Velocity) {
+            ad.mode = nk::kTendonActVelocity;
+            ad.kv = std::isnan(act.damping) ? std::max(act.gain, 0.0f) : std::max(act.damping, 0.0f);
+        } else {
+            ad.mode = nk::kTendonActMotor;
+            ad.kp = act.gain;
+        }
+        if (act.has_force_range) {
+            ad.flags |= nk::kTendonActHasForceRange;
+            ad.force_range[0] = act.force_range[0];
+            ad.force_range[1] = act.force_range[1];
+        } else if (act.force_limit > 0.0f) {
+            ad.flags |= nk::kTendonActHasForceRange;
+            ad.force_range[0] = -act.force_limit;
+            ad.force_range[1] = act.force_limit;
+        }
+        if (act.has_ctrl_range) {
+            ad.flags |= nk::kTendonActHasCtrlRange;
+            ad.ctrl_range[0] = act.ctrl_range[0];
+            ad.ctrl_range[1] = act.ctrl_range[1];
+        }
+        if (act.pull_only) ad.flags |= nk::kTendonActPullOnly;
+        model.tendon_actuators.push_back(ad);
+        model.initial_tendon_ctrl.push_back(0.0f);
+    }
+
+    cap.tendon_sites_count = static_cast<uint32_t>(model.tendon_sites.size());
+    cap.tendon_wrap_geoms_count = static_cast<uint32_t>(model.tendon_wrap_geoms.size());
+    cap.tendon_path_items_count = static_cast<uint32_t>(model.tendon_path_items.size());
+    cap.spatial_tendons_per_env = static_cast<uint32_t>(model.tendon_descs.size());
+    cap.tendon_actuators_per_env = static_cast<uint32_t>(model.tendon_actuators.size());
+    cap.spatial_tendon_rows_per_env = row_cursor;
+    cap.spatial_tendon_dual_artic = any_dual_artic;
+    cap.spatial_tendon_has_rigid = any_rigid;
 }
 
 }  // namespace
@@ -915,6 +1205,8 @@ CookToModelResult CookSceneRigid(const SceneIR& scene, int env_count,
         }
         cap.max_contact_pairs = static_cast<uint32_t>(pairs.size());
     }
+
+    CookSpatialTendons(scene, blob, model);
 
     const auto rigid_capacity = nk::ComputeRigidContactCapacity(model);
     const uint64_t rigid_pairs = enable_contacts ? rigid_capacity.CandidateCount() : 0u;

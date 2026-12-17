@@ -16,6 +16,7 @@
 #include "nk/readout/physics_diagnostics.hpp"
 #include "nk/readout/interval_state.hpp"
 #include "nk/solve/nk_row.hpp"
+#include "nk/solve/solver_contract.hpp"
 
 namespace nuka::nk {
 
@@ -76,28 +77,43 @@ World::World(Model model, uint32_t env_count, phi::Device* device,
     }
     const uint64_t rigid_rows =
         ComputeRigidContactCapacity(model_).RowsForSlots(control_cap.max_contacts_per_env - point_slots);
-    const uint64_t row_count =
-        rigid_rows +
-        point_slots * kPairDrivenParticleRowsPerSlot + control_cap.joint_limit_rows_per_env +
-        control_cap.joint_friction_rows_per_env + drive_rows +
-        uint64_t{control_cap.mpm_stress_cells_per_env} * kMpmStressRowsPerCell;
-    if (row_count > std::numeric_limits<uint32_t>::max()) {
+    const uint64_t particle_rows = point_slots * kPairDrivenParticleRowsPerSlot;
+    const uint64_t material_rows = uint64_t{control_cap.mpm_stress_cells_per_env} * kMpmStressRowsPerCell;
+    RowBandLayout row_layout{};
+    const bool bands_valid = rigid_rows <= std::numeric_limits<uint32_t>::max() &&
+        particle_rows <= std::numeric_limits<uint32_t>::max() &&
+        material_rows <= std::numeric_limits<uint32_t>::max() &&
+        ComputeRowBandLayout(RowBandCounts{
+            static_cast<uint32_t>(rigid_rows),
+            static_cast<uint32_t>(particle_rows),
+            control_cap.joint_limit_rows_per_env,
+            control_cap.joint_friction_rows_per_env,
+            drive_rows,
+            0u,
+            control_cap.spatial_tendon_rows_per_env,
+            static_cast<uint32_t>(material_rows),
+        }, &row_layout);
+    if (!bands_valid) {
         creation_status_ = phi::Status::InvalidArgument;
         creation_error_ = "actuator row capacity is invalid";
         return;
     }
+    const uint64_t row_count = row_layout.total_rows_per_env;
     control_cap.rigid_contact_rows_per_env = static_cast<uint32_t>(rigid_rows);
     const RigidContactCapacity distinct = DistinctOwnerContactCapacity(model_);
     const bool multiple_owners = control_cap.particles_per_env > 0u || distinct.CandidateCount() > 0u;
     control_cap.distinct_owner_rows_per_env = static_cast<uint32_t>(
         distinct.RowsForSlots(std::min(control_cap.max_contacts_per_env - point_slots, distinct.CandidateCount())) +
-        (multiple_owners ? point_slots * kPairDrivenParticleRowsPerSlot : 0u));
+        (multiple_owners ? particle_rows : 0u) +
+        ((control_cap.spatial_tendon_dual_artic || control_cap.spatial_tendon_has_rigid)
+             ? control_cap.spatial_tendon_rows_per_env : 0u));
     control_cap.max_rows_per_env = std::max(control_cap.max_rows_per_env, static_cast<uint32_t>(row_count));
     control_cap.joint_drive_rows_per_env = drive_rows;
     control_cap.inverse_dynamics_controls =
         model_.drive_mode == static_cast<uint32_t>(phi::ArticulationControlMode::ComputedTorque) ||
         model_.drive_mode == static_cast<uint32_t>(phi::ArticulationControlMode::Osc);
-    control_cap.articulated_contact_pairs = ArticulatedContactPairs(model_);
+    control_cap.articulated_contact_pairs =
+        ArticulatedContactPairs(model_) || control_cap.spatial_tendon_dual_artic;
     if (control_cap.mpm_grid_nodes_per_env > 0u || control_cap.ogc_contacts_per_env > 0u) {
         const uint32_t surfaces = control_cap.particle_surfaces_per_env > 0u
             ? control_cap.mpm_contact_capacity_per_env : 0u;
@@ -141,6 +157,7 @@ World::World(Model model, uint32_t env_count, phi::Device* device,
         phi::NkOp::SnapshotState, phi::NkOp::RestoreState, phi::NkOp::ResetEnvs};
     if (model_.capacities.links_per_env > 0u) state_ops.push_back(phi::NkOp::FkWorldPoses);
     if (model_.capacities.bodies_per_env > 0u) state_ops.push_back(phi::NkOp::SyncLinkBodyPose);
+    if (model_.capacities.spatial_tendons_per_env > 0u) state_ops.push_back(phi::NkOp::EvaluateSpatialTendons);
     for (phi::NkOp op : state_ops) {
         if (!phi::DeviceSupportsOp(device_, op)) {
             creation_status_ = phi::Status::Unsupported;
@@ -551,11 +568,25 @@ bool World::SeedInitialState() {
         }
     }
 
+    if (cap.tendon_actuators_per_env > 0u) {
+        const uint32_t A = cap.tendon_actuators_per_env;
+        std::vector<float> ctrl(static_cast<size_t>(A) * E, 0.0f);
+        for (uint32_t e = 0u; e < E; ++e) {
+            for (uint32_t a = 0u; a < A && a < model_.initial_tendon_ctrl.size(); ++a) {
+                ctrl[static_cast<size_t>(e) * A + a] = model_.initial_tendon_ctrl[a];
+            }
+        }
+        if (!data_.UploadField(FieldId::TendonCtrl, ctrl.data(), ctrl.size() * sizeof(float))) {
+            return false;
+        }
+    }
+
     // Creation and reset expose the same FK and collision proxy poses and the reference weights at them.
     const auto finish = [&]() {
         if (RefreshPoses(0u) != phi::Status::Ok) return false;
         const phi::ReferenceWeightsParams weights{cap.dofs_per_env, cap.articulations_per_env * E,
-            L * E, cap.articulations_per_env, cap.bodies_per_env, total_body_count};
+            L * E, cap.articulations_per_env, cap.bodies_per_env, total_body_count,
+            E, cap.spatial_tendons_per_env};
         if (DispatchOp(phi::NkOp::ReferenceWeights, &weights) != phi::Status::Ok) return false;
         return DispatchOp(phi::NkOp::SnapshotState, &snapshot_params_) == phi::Status::Ok;
     };
@@ -782,14 +813,31 @@ phi::Status World::RefreshPoses(uint32_t selected_env_count) {
         if (status != phi::Status::Ok) return status;
     }
     const auto& capacity = model_.capacities;
-    if (capacity.bodies_per_env == 0u) return phi::Status::Ok;
-    phi::SyncLinkBodyPoseParams params{};
-    params.family = phi::kContactFamilyPairDriven;
-    params.env_count = capacity.env_count;
-    params.links_per_env = capacity.links_per_env;
-    params.bodies_per_env = capacity.bodies_per_env;
-    params.selected_env_count = selected_env_count;
-    return DispatchOp(phi::NkOp::SyncLinkBodyPose, &params);
+    if (capacity.bodies_per_env > 0u) {
+        phi::SyncLinkBodyPoseParams params{};
+        params.family = phi::kContactFamilyPairDriven;
+        params.env_count = capacity.env_count;
+        params.links_per_env = capacity.links_per_env;
+        params.bodies_per_env = capacity.bodies_per_env;
+        params.selected_env_count = selected_env_count;
+        const auto status = DispatchOp(phi::NkOp::SyncLinkBodyPose, &params);
+        if (status != phi::Status::Ok) return status;
+    }
+    if (capacity.spatial_tendons_per_env > 0u) {
+        phi::EvaluateSpatialTendonsParams tparams{};
+        tparams.dt = cfg_.dt;
+        tparams.phase = 0u;
+        tparams.env_count = capacity.env_count;
+        tparams.spatial_tendons_per_env = capacity.spatial_tendons_per_env;
+        tparams.tendon_actuators_per_env = capacity.tendon_actuators_per_env;
+        tparams.max_dof = capacity.dofs_per_env;
+        tparams.articulations_per_env = capacity.articulations_per_env == 0u ? 1u : capacity.articulations_per_env;
+        tparams.base_link_count = capacity.links_per_env;
+        tparams.bodies_per_env = capacity.bodies_per_env;
+        tparams.rows_per_env = capacity.max_rows_per_env;
+        return DispatchOp(phi::NkOp::EvaluateSpatialTendons, &tparams);
+    }
+    return phi::Status::Ok;
 }
 
 phi::Status World::DispatchOp(phi::NkOp op, const void* params) {

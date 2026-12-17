@@ -329,11 +329,55 @@ struct ActuatorRecord {
     std::string name;
     ActuatorId id                          = 0;
     JointId joint_id                       = kInvalidJoint;
+    TendonId tendon_id                     = kInvalidTendon;
     ActuatorType type                      = ActuatorType::Motor;
     float gain                             = 1.0f;
+    float gear                             = 1.0f;
     float force_limit                      = 0.0f;
+    bool has_force_range                   = false;
+    float force_range[2]                   = {-1.0e30f, 1.0e30f};
+    bool has_ctrl_range                    = false;
+    float ctrl_range[2]                    = {-1.0e30f, 1.0e30f};
+    bool pull_only                         = false;
     // Joint-space velocity gain; NaN keeps the critically damped default of a position servo.
     float damping                          = std::numeric_limits<float>::quiet_NaN();
+};
+
+// Named attachment site on a rigid body or the static world frame (kInvalidBody).
+struct SiteRecord {
+    std::string name;
+    SiteId id                              = kInvalidSite;
+    BodyId body_id                         = kInvalidBody;
+    math::Transform local_transform        = math::Transform::Identity();
+};
+
+// One routing waypoint, wrapping obstacle, pulley branch, or fixed-joint term.
+struct TendonPathItemRecord {
+    TendonItemKind kind                    = TendonItemKind::Site;
+    SiteId site_id                         = kInvalidSite;
+    ShapeId shape_id                       = kInvalidShape;
+    SiteId side_site_id                    = kInvalidSite;
+    JointId joint_id                       = kInvalidJoint;
+    float coef                             = 1.0f;
+};
+
+// Authored spatial or fixed tendon with routing path, compliance, limits, and sheath friction.
+struct TendonRecord {
+    std::string name;
+    TendonId id                            = kInvalidTendon;
+    TendonKind kind                        = TendonKind::Spatial;
+    std::vector<TendonPathItemRecord> items;
+    bool limited                           = false;
+    float range[2]                         = {0.0f, 0.0f};
+    float margin                           = 0.0f;
+    float stiffness                        = 0.0f;
+    float damping                          = 0.0f;
+    float spring_length[2]                 = {-1.0f, -1.0f};
+    bool unilateral_spring                 = false;
+    float frictionloss                     = 0.0f;
+    constraint::LawSource law_source       = constraint::LawSource::None;
+    constraint::SolverReference limit_reference;
+    constraint::SolverReference friction_reference;
 };
 
 // An authored <contact><pair>: the full parameter set of one geom pair's contacts, which bypass the filters.
@@ -625,6 +669,8 @@ public:
     CameraId AddCamera(CameraRecord record);
     LightId AddLight(LightRecord record);
     ActuatorId AddActuator(ActuatorRecord record);
+    SiteId AddSite(SiteRecord record);
+    TendonId AddSpatialTendon(TendonRecord record);
     MediaId  AddMedia(MediaRecord record);
     ScriptId AddScript(ScriptRecord record);
 
@@ -680,6 +726,8 @@ public:
     size_t CameraCount()    const;
     size_t LightCount()     const;
     size_t ActuatorCount()  const;
+    size_t SiteCount()      const;
+    size_t SpatialTendonCount() const;
     size_t MediaCount()     const;
     size_t TerrainCount()   const;
     size_t ScriptCount()    const;
@@ -693,6 +741,8 @@ public:
     const CameraRecord&         GetCamera(CameraId id) const;
     const LightRecord&          GetLight(LightId id) const;
     const ActuatorRecord&       GetActuator(ActuatorId id) const;
+    const SiteRecord&           GetSite(SiteId id) const;
+    const TendonRecord&         GetSpatialTendon(TendonId id) const;
     const MediaRecord&          GetMedia(MediaId id) const;
     const TerrainRecord&        GetTerrain(TerrainId id) const;
     const ScriptRecord&         GetScript(ScriptId id) const;
@@ -710,6 +760,8 @@ public:
     CameraRecord&         GetCameraMut(CameraId id);
     LightRecord&          GetLightMut(LightId id);
     ActuatorRecord&       GetActuatorMut(ActuatorId id);
+    SiteRecord&           GetSiteMut(SiteId id);
+    TendonRecord&         GetSpatialTendonMut(TendonId id);
     MediaRecord&          GetMediaMut(MediaId id);
     TerrainRecord&        GetTerrainMut(TerrainId id);
     ScriptRecord&         GetScriptMut(ScriptId id);
@@ -723,6 +775,8 @@ public:
     const std::vector<CameraRecord>&         Cameras() const;
     const std::vector<LightRecord>&          Lights() const;
     const std::vector<ActuatorRecord>&       Actuators() const;
+    const std::vector<SiteRecord>&           Sites() const;
+    const std::vector<TendonRecord>&         SpatialTendons() const;
     const std::vector<MediaRecord>&          Media() const;
     const std::vector<TerrainRecord>&        Terrain() const;
     const std::vector<ScriptRecord>&         Scripts() const;
@@ -793,6 +847,8 @@ private:
     std::vector<CameraRecord>         cameras_;
     std::vector<LightRecord>          lights_;
     std::vector<ActuatorRecord>       actuators_;
+    std::vector<SiteRecord>           sites_;
+    std::vector<TendonRecord>         spatial_tendons_;
     std::vector<MediaRecord>          media_;
     std::vector<ScriptRecord>         scripts_;
     std::vector<std::pair<BodyId, BodyId>> exclude_pairs_;

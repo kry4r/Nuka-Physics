@@ -509,6 +509,20 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Link, 1, 1, 4, 0},  // joint_actuator_gravity_compensation
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 1, 4, 0},  // joint_gravity_force
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 3, 12, 0},  // energy_joint_start_angular_velocity
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 32, 32, 0},  // tendon_sites
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 64, 64, 0},  // tendon_wrap_geoms
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 16, 16, 0},  // tendon_path_items
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 128, 128, 0},  // tendon_descs
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 64, 64, 0},  // tendon_actuators
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_invweight0
+    {FieldArena::Persistent, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_ctrl
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_length
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_velocity
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_tension
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_act_force
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_jacobian_a
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_jacobian_b
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_rigid_j
 };
 
 inline constexpr const FieldLayout& LayoutOf(FieldId id) {

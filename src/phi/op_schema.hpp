@@ -127,6 +127,23 @@ struct ReferenceWeightsParams {
     uint32_t articulations_per_env;
     uint32_t bodies_per_env;
     uint32_t total_body_count;
+    uint32_t env_count = 0u;
+    uint32_t spatial_tendons_per_env = 0u;
+};
+
+// Evaluates tendon kinematics/Jacobians (phase 0) or solved tensions/actuator forces (phase 1).
+struct EvaluateSpatialTendonsParams {
+    float dt = 0.0f;
+    uint32_t phase = 0u;
+    uint32_t env_count = 0u;
+    uint32_t spatial_tendons_per_env = 0u;
+    uint32_t tendon_actuators_per_env = 0u;
+    uint32_t max_dof = 0u;
+    uint32_t articulations_per_env = 0u;
+    uint32_t base_link_count = 0u;
+    uint32_t bodies_per_env = 0u;
+    uint32_t rows_per_env = 0u;
+    uint32_t first_tendon_row = 0u;
 };
 
 // Applies (M + dt D)^-1 M to each articulation's step velocity change after the constraint solve.
@@ -569,6 +586,11 @@ struct AssembleRowsParams {
     VertexBlockLayout vertex_blocks{};
     // Nonzero when the solve measures contact residuals against the Coulomb block response.
     uint32_t measure_contact_response = 0u;
+    uint32_t spatial_tendons_per_env = 0u;
+    uint32_t tendon_actuators_per_env = 0u;
+    uint32_t spatial_tendon_rows_per_env = 0u;
+    uint32_t first_tendon_row = 0u;
+    uint32_t articulations_per_env = 1u;
 };
 
 inline constexpr float kDefaultVelocityTolerance = 1.0e-5f;
@@ -759,6 +781,8 @@ struct ReadoutEnergyLedgerParams {
     uint32_t limit_rows = 0u;
     uint32_t friction_rows = 0u;
     uint32_t drive_rows = 0u;
+    uint32_t spatial_tendon_rows = 0u;
+    uint32_t spatial_tendons_per_env = 0u;
     uint32_t implicit_passive_damping = 0u;
     uint32_t has_aero = 0u;
     uint32_t pos_pass = 0u;

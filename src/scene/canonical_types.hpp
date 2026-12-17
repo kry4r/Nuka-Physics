@@ -18,6 +18,8 @@ using ActuatorId = uint32_t;
 using MediaId = uint32_t;
 using TerrainId = uint32_t;
 using ScriptId = uint32_t;
+using SiteId = uint32_t;
+using TendonId = uint32_t;
 
 constexpr BodyId  kInvalidBody  = ~uint32_t(0);
 constexpr JointId kInvalidJoint = ~uint32_t(0);
@@ -26,6 +28,8 @@ constexpr MaterialId kInvalidMaterial = ~uint32_t(0);
 constexpr MediaId kInvalidMedia = ~uint32_t(0);
 constexpr TerrainId kInvalidTerrain = ~uint32_t(0);
 constexpr ScriptId kInvalidScript = ~uint32_t(0);
+constexpr SiteId kInvalidSite = ~uint32_t(0);
+constexpr TendonId kInvalidTendon = ~uint32_t(0);
 
 enum class JointType : uint8_t {
     Revolute,
@@ -82,6 +86,18 @@ enum class ActuatorType : uint8_t {
     Position,
     Velocity,
     Force
+};
+
+enum class TendonKind : uint8_t {
+    Spatial,
+    Fixed
+};
+
+enum class TendonItemKind : uint8_t {
+    Site,
+    Geom,
+    Pulley,
+    Joint
 };
 
 // Convex-decomposition intent authored on a (mesh) collision shape. Consumed

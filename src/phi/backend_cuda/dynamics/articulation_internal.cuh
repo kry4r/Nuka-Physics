@@ -500,5 +500,7 @@ __device__ inline float ActuatorVelocityDerivative(const DriveControlView& drive
 
 Status LaunchArticulationIntegratePosition(const ModelView& model, const DataView& data,
                                            const IntegratePositionParams& p, cudaStream_t stream);
+Status LaunchTendonReferenceWeights(const ModelView& model, const DataView& data,
+                                    const ReferenceWeightsParams& p, cudaStream_t stream);
 
 }  // namespace nuka::phi::dynamics_detail

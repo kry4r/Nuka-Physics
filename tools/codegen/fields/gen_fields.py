@@ -63,6 +63,11 @@ DTYPE_INFO: dict[str, dict[str, Any]] = {
     "point_endpoint_term": {"cpp": "::nuka::nk::PointEndpointTerm", "code": "kU8", "lanes": 44},
     "vbd_element": {"cpp": "::nuka::nk::VbdElement", "code": "kU8", "lanes": 64},
     "vbd_membrane_start": {"cpp": "::nuka::nk::vbd::MembraneStartState", "code": "kU8", "lanes": 36},
+    "tendon_site": {"cpp": "::nuka::nk::TendonSiteDesc", "code": "kU8", "lanes": 32},
+    "tendon_wrap_geom": {"cpp": "::nuka::nk::TendonWrapGeomDesc", "code": "kU8", "lanes": 64},
+    "tendon_path_item": {"cpp": "::nuka::nk::TendonPathItem", "code": "kU8", "lanes": 16},
+    "tendon_desc": {"cpp": "::nuka::nk::TendonDesc", "code": "kU8", "lanes": 128},
+    "tendon_actuator": {"cpp": "::nuka::nk::TendonActuatorDesc", "code": "kU8", "lanes": 64},
 }
 
 VALID_PER = {
@@ -216,6 +221,7 @@ def gen_views(fields: list[dict[str, Any]]) -> str:
         '#include "math/transform.hpp"',
         '#include "math/symmetric_mat3.hpp"',
         '#include "collision/mesh_surface_types.hpp"',
+        '#include "nk/model/spatial_tendon.hpp"',
         '#include "nk/solve/point_endpoint.hpp"',
         '#include "nk/solve/vertex_block.hpp"',
         "",

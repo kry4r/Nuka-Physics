@@ -37,6 +37,8 @@ SceneIR::SceneIR(const SceneIR& other)
       cameras_(other.cameras_),
       lights_(other.lights_),
       actuators_(other.actuators_),
+      sites_(other.sites_),
+      spatial_tendons_(other.spatial_tendons_),
       media_(other.media_),
       scripts_(other.scripts_),
       exclude_pairs_(other.exclude_pairs_),
@@ -65,6 +67,8 @@ SceneIR& SceneIR::operator=(const SceneIR& other) {
     cameras_       = other.cameras_;
     lights_        = other.lights_;
     actuators_     = other.actuators_;
+    sites_         = other.sites_;
+    spatial_tendons_ = other.spatial_tendons_;
     media_         = other.media_;
     scripts_       = other.scripts_;
     exclude_pairs_ = other.exclude_pairs_;
@@ -237,6 +241,20 @@ ActuatorId SceneIR::AddActuator(ActuatorRecord record) {
     EnsureFacade();  // incremental projection needs a current facade
     actuators_.push_back(std::move(record));
     ProjectActuator(actuators_.back());
+    return id;
+}
+
+SiteId SceneIR::AddSite(SiteRecord record) {
+    const auto id = static_cast<SiteId>(sites_.size());
+    record.id = id;
+    sites_.push_back(std::move(record));
+    return id;
+}
+
+TendonId SceneIR::AddSpatialTendon(TendonRecord record) {
+    const auto id = static_cast<TendonId>(spatial_tendons_.size());
+    record.id = id;
+    spatial_tendons_.push_back(std::move(record));
     return id;
 }
 
@@ -597,6 +615,8 @@ size_t SceneIR::MaterialCount() const { return materials_.size(); }
 size_t SceneIR::CameraCount() const { return cameras_.size(); }
 size_t SceneIR::LightCount() const { return lights_.size(); }
 size_t SceneIR::ActuatorCount() const { return actuators_.size(); }
+size_t SceneIR::SiteCount() const { return sites_.size(); }
+size_t SceneIR::SpatialTendonCount() const { return spatial_tendons_.size(); }
 size_t SceneIR::MediaCount() const { return media_.size(); }
 size_t SceneIR::TerrainCount() const { return terrain_.size(); }
 size_t SceneIR::ScriptCount() const { return scripts_.size(); }
@@ -655,6 +675,20 @@ const ActuatorRecord& SceneIR::GetActuator(ActuatorId id) const {
         throw std::out_of_range("SceneIR::GetActuator - invalid ActuatorId");
     }
     return actuators_[id];
+}
+
+const SiteRecord& SceneIR::GetSite(SiteId id) const {
+    if (id >= sites_.size()) {
+        throw std::out_of_range("SceneIR::GetSite - invalid SiteId");
+    }
+    return sites_[id];
+}
+
+const TendonRecord& SceneIR::GetSpatialTendon(TendonId id) const {
+    if (id >= spatial_tendons_.size()) {
+        throw std::out_of_range("SceneIR::GetSpatialTendon - invalid TendonId");
+    }
+    return spatial_tendons_[id];
 }
 
 const MediaRecord& SceneIR::GetMedia(MediaId id) const {
@@ -742,6 +776,20 @@ ActuatorRecord& SceneIR::GetActuatorMut(ActuatorId id) {
     return actuators_[id];
 }
 
+SiteRecord& SceneIR::GetSiteMut(SiteId id) {
+    if (id >= sites_.size()) {
+        throw std::out_of_range("SceneIR::GetSiteMut - invalid SiteId");
+    }
+    return sites_[id];
+}
+
+TendonRecord& SceneIR::GetSpatialTendonMut(TendonId id) {
+    if (id >= spatial_tendons_.size()) {
+        throw std::out_of_range("SceneIR::GetSpatialTendonMut - invalid TendonId");
+    }
+    return spatial_tendons_[id];
+}
+
 MediaRecord& SceneIR::GetMediaMut(MediaId id) {
     if (id >= media_.size()) {
         throw std::out_of_range("SceneIR::GetMediaMut - invalid MediaId");
@@ -773,6 +821,8 @@ const std::vector<MaterialRecord>& SceneIR::Materials() const { return materials
 const std::vector<CameraRecord>& SceneIR::Cameras() const { return cameras_; }
 const std::vector<LightRecord>& SceneIR::Lights() const { return lights_; }
 const std::vector<ActuatorRecord>& SceneIR::Actuators() const { return actuators_; }
+const std::vector<SiteRecord>& SceneIR::Sites() const { return sites_; }
+const std::vector<TendonRecord>& SceneIR::SpatialTendons() const { return spatial_tendons_; }
 const std::vector<MediaRecord>& SceneIR::Media() const { return media_; }
 const std::vector<TerrainRecord>& SceneIR::Terrain() const { return terrain_; }
 const std::vector<ScriptRecord>& SceneIR::Scripts() const { return scripts_; }

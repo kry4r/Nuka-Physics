@@ -195,6 +195,7 @@ __global__ void PhysicsStageMetricsKernel(ModelView m, DataView d, ReadoutEnergy
             if (!(r.flags & nk::nk_row_flags::kActive)) continue;
             add(C::ActiveRows, 1.0);
             if (local >= first_drive && local < first_drive + p.drive_rows) continue;
+            if (r.flags & (nk::nk_row_flags::kTendonDrive | nk::nk_row_flags::kTendonElastic)) continue;
             if (r.flags & nk::nk_row_flags::kMaterialBlock) continue;
             const auto a = SidePower(r.a, false, row, m, d, p);
             const auto b = SidePower(r.b, true, row, m, d, p);

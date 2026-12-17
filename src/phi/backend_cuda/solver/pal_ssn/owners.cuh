@@ -209,7 +209,8 @@ __device__ inline bool PositionHead(const System& a, const Data& data, Head& h) 
     if (!cached) {
         const uint32_t excluded = flags::kBlockTangent | flags::kVelocityOnly |
                                   flags::kMuJoCo | flags::kMaterialBlock;
-        if ((row.flags & excluded) || !(row.flags & (flags::kContactNormal | flags::kJointLimit))) return false;
+        if ((row.flags & excluded) ||
+            !(row.flags & (flags::kContactNormal | flags::kJointLimit | flags::kTendonLimit))) return false;
         speculative = (row.flags & flags::kSpeculative) != 0;
         if (!speculative && data.row_penetration[h.slot] <= p.position_slop && !data.lambda[h.slot]) return false;
     }

@@ -918,6 +918,28 @@ if(CMAKE_CUDA_COMPILER)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         PROPERTIES LABELS "full")
 
+    add_executable(nuka_spatial_tendon_test
+        scenario/test_spatial_tendon.cpp
+    )
+    add_dependencies(nuka_spatial_tendon_test nuka_codegen)
+    target_compile_definitions(nuka_spatial_tendon_test
+        PRIVATE NUKA_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_include_directories(nuka_spatial_tendon_test
+        PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(nuka_spatial_tendon_test
+        PRIVATE
+            nuka_nk
+            nuka_scene_cook
+            nuka_import
+            nuka_phi2
+            nuka_phi
+            nuka_core
+            GTest::gtest_main
+    )
+    gtest_discover_tests(nuka_spatial_tendon_test
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        PROPERTIES LABELS "full")
+
 
     # --- .nks /script node roundtrip. Host/CPU only (no device step): Saves/Loads a
     # SceneIR with /script nodes and asserts the records + the projected

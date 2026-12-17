@@ -76,7 +76,7 @@ static __device__ __noinline__ uint3 Collect(const System& a, const uint32_t* co
         uint32_t fold_dof = 0;
         float fold_val = 0.0f;
         if (keep && allow_fold && (bits & flags::kUnitArticColumn) &&
-            !(bits & (flags::kBlockNormal | flags::kContactNormal | flags::kJointLimit))) {
+            !(bits & (flags::kBlockNormal | flags::kContactNormal | flags::kJointLimit | flags::kTendonLimit))) {
             const auto& row = a.rows[slot];
             if (row.lower == row.upper && row.a.kind == kNkSideArtic && row.a.index == env &&
                 row.b.kind == kNkSideStatic) {

@@ -11,6 +11,7 @@ void RegisterNkArticulationDrivesOps();
 void RegisterNkRigidIntegrateOps();
 void RegisterNkCrbaOps();
 void RegisterNkSyncBodyPoseOps();
+void RegisterNkSpatialTendonOps();
 void RegisterNkNarrowphasePrimsOps();
 void RegisterNkNarrowphaseHeightfieldOps();
 void RegisterNkNarrowphaseBodyParticleOps();

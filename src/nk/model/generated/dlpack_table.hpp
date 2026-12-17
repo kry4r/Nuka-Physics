@@ -484,6 +484,20 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::JointActuatorGravityCompensation, DlpackDtype::kU32, 1, false},  // joint_actuator_gravity_compensation
     {FieldId::JointGravityForce, DlpackDtype::kF32, 1, true},  // joint_gravity_force
     {FieldId::EnergyJointStartAngularVelocity, DlpackDtype::kF32, 2, false},  // energy_joint_start_angular_velocity
+    {FieldId::TendonSites, DlpackDtype::kU8, 2, false},  // tendon_sites
+    {FieldId::TendonWrapGeoms, DlpackDtype::kU8, 2, false},  // tendon_wrap_geoms
+    {FieldId::TendonPathItems, DlpackDtype::kU8, 2, false},  // tendon_path_items
+    {FieldId::TendonDescs, DlpackDtype::kU8, 2, false},  // tendon_descs
+    {FieldId::TendonActuators, DlpackDtype::kU8, 2, false},  // tendon_actuators
+    {FieldId::TendonInvweight0, DlpackDtype::kF32, 1, false},  // tendon_invweight0
+    {FieldId::TendonCtrl, DlpackDtype::kF32, 1, false},  // tendon_ctrl
+    {FieldId::TendonLength, DlpackDtype::kF32, 1, true},  // tendon_length
+    {FieldId::TendonVelocity, DlpackDtype::kF32, 1, true},  // tendon_velocity
+    {FieldId::TendonTension, DlpackDtype::kF32, 1, true},  // tendon_tension
+    {FieldId::TendonActForce, DlpackDtype::kF32, 1, true},  // tendon_act_force
+    {FieldId::TendonJacobianA, DlpackDtype::kF32, 1, false},  // tendon_jacobian_a
+    {FieldId::TendonJacobianB, DlpackDtype::kF32, 1, false},  // tendon_jacobian_b
+    {FieldId::TendonRigidJ, DlpackDtype::kF32, 1, false},  // tendon_rigid_j
 };
 
 } // namespace nuka::nk

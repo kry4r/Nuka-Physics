@@ -381,6 +381,29 @@ uint64_t ModelCapacities::ElementCount(FieldId id) const {
             const uint64_t nodes_per_env = (n >= 2u) ? (2ull * n - 1ull) : 0ull;
             return CheckedProduct({nodes_per_env, 9u, env_count});
         }
+        if (id == FieldId::TendonSites) return tendon_sites_count;
+        if (id == FieldId::TendonWrapGeoms) return tendon_wrap_geoms_count;
+        if (id == FieldId::TendonPathItems) return tendon_path_items_count;
+        if (id == FieldId::TendonDescs) return spatial_tendons_per_env;
+        if (id == FieldId::TendonActuators) return tendon_actuators_per_env;
+        if (id == FieldId::TendonInvweight0 || id == FieldId::TendonLength ||
+            id == FieldId::TendonVelocity || id == FieldId::TendonTension) {
+            return CheckedProduct({spatial_tendons_per_env, env_count});
+        }
+        if (id == FieldId::TendonCtrl || id == FieldId::TendonActForce) {
+            return CheckedProduct({tendon_actuators_per_env, env_count});
+        }
+        if (id == FieldId::TendonJacobianA) {
+            return CheckedProduct({spatial_tendons_per_env, env_count, dofs_per_env});
+        }
+        if (id == FieldId::TendonJacobianB) {
+            return spatial_tendon_dual_artic
+                ? CheckedProduct({spatial_tendons_per_env, env_count, dofs_per_env}) : 0u;
+        }
+        if (id == FieldId::TendonRigidJ) {
+            return spatial_tendon_has_rigid
+                ? CheckedProduct({spatial_tendons_per_env, env_count, 12u}) : 0u;
+        }
         throw std::logic_error("ModelCapacities::ElementCount: unresolved scalar field");
     }
     const uint64_t per_env = PerEnvCount(lay.per);
@@ -1151,6 +1174,26 @@ void Model::StageModelField(FieldId id, const Segment& seg,
             }
             break;
         }
+        case FieldId::TendonSites:
+            if (!tendon_sites.empty())
+                std::memcpy(dst, tendon_sites.data(), tendon_sites.size() * sizeof(TendonSiteDesc));
+            break;
+        case FieldId::TendonWrapGeoms:
+            if (!tendon_wrap_geoms.empty())
+                std::memcpy(dst, tendon_wrap_geoms.data(), tendon_wrap_geoms.size() * sizeof(TendonWrapGeomDesc));
+            break;
+        case FieldId::TendonPathItems:
+            if (!tendon_path_items.empty())
+                std::memcpy(dst, tendon_path_items.data(), tendon_path_items.size() * sizeof(TendonPathItem));
+            break;
+        case FieldId::TendonDescs:
+            if (!tendon_descs.empty())
+                std::memcpy(dst, tendon_descs.data(), tendon_descs.size() * sizeof(TendonDesc));
+            break;
+        case FieldId::TendonActuators:
+            if (!tendon_actuators.empty())
+                std::memcpy(dst, tendon_actuators.data(), tendon_actuators.size() * sizeof(TendonActuatorDesc));
+            break;
         default:
             // Unpopulated model sections: deterministic 0.
             break;
@@ -1279,6 +1322,11 @@ void BindModelPointer(phi::ModelView& v, FieldId id, void* p) {
         case FieldId::VbdCoarseChildOffsets: v.vbd_coarse_child_offsets = static_cast<uint32_t*>(p); break;
         case FieldId::VbdCoarseChildren:     v.vbd_coarse_children = static_cast<uint32_t*>(p); break;
         case FieldId::VbdCoarseChildWeights: v.vbd_coarse_child_weights = static_cast<float*>(p); break;
+        case FieldId::TendonSites:           v.tendon_sites = static_cast<TendonSiteDesc*>(p); break;
+        case FieldId::TendonWrapGeoms:       v.tendon_wrap_geoms = static_cast<TendonWrapGeomDesc*>(p); break;
+        case FieldId::TendonPathItems:       v.tendon_path_items = static_cast<TendonPathItem*>(p); break;
+        case FieldId::TendonDescs:           v.tendon_descs = static_cast<TendonDesc*>(p); break;
+        case FieldId::TendonActuators:       v.tendon_actuators = static_cast<TendonActuatorDesc*>(p); break;
         default: break;  // a data-owned field id: not a ModelView member.
     }
 }
@@ -1655,6 +1703,58 @@ phi::Status Model::ValidateTopology(std::string* reason) const {
             v[2] >= cap.particles_per_env || v[0] == v[1] || v[0] == v[2] || v[1] == v[2] ||
             !std::isfinite(p.aero_tri_area[t]) || p.aero_tri_area[t] < 0.0f)
             return reject(Status::InvalidArgument, "invalid aerodynamic triangle indices or area");
+    }
+    if (tendon_sites.size() != cap.tendon_sites_count ||
+        tendon_wrap_geoms.size() != cap.tendon_wrap_geoms_count ||
+        tendon_path_items.size() != cap.tendon_path_items_count ||
+        tendon_descs.size() != cap.spatial_tendons_per_env ||
+        tendon_actuators.size() != cap.tendon_actuators_per_env)
+        return reject(Status::InvalidArgument, "spatial tendon table counts disagree with capacities");
+    for (const TendonSiteDesc& s : tendon_sites) {
+        if (s.owner_kind == kNkSideArtic &&
+            (s.owner_index >= cap.articulations_per_env || s.link_index >= cap.links_per_env))
+            return reject(Status::InvalidArgument, "tendon site references invalid articulation link");
+        if (s.owner_kind == kNkSideRigid && s.owner_index >= cap.bodies_per_env)
+            return reject(Status::InvalidArgument, "tendon site references invalid rigid body");
+    }
+    for (const TendonWrapGeomDesc& g : tendon_wrap_geoms) {
+        if (g.geom_kind > kTendonWrapCylinder || !std::isfinite(g.radius) || !(g.radius > 0.0f))
+            return reject(Status::InvalidArgument, "tendon wrap geom has invalid kind or radius");
+        if (g.owner_kind == kNkSideArtic &&
+            (g.owner_index >= cap.articulations_per_env || g.link_index >= cap.links_per_env))
+            return reject(Status::InvalidArgument, "tendon wrap geom references invalid articulation link");
+        if (g.owner_kind == kNkSideRigid && g.owner_index >= cap.bodies_per_env)
+            return reject(Status::InvalidArgument, "tendon wrap geom references invalid rigid body");
+    }
+    for (const TendonDesc& td : tendon_descs) {
+        if (td.kind > kTendonKindFixed || td.item_offset > tendon_path_items.size() ||
+            td.item_count > tendon_path_items.size() - td.item_offset)
+            return reject(Status::InvalidArgument, "tendon descriptor has invalid item range");
+        if (!std::isfinite(td.stiffness) || td.stiffness < 0.0f ||
+            !std::isfinite(td.damping) || td.damping < 0.0f ||
+            !std::isfinite(td.frictionloss) || td.frictionloss < 0.0f)
+            return reject(Status::InvalidArgument, "tendon descriptor has invalid compliance parameters");
+        if (td.row_offset > cap.spatial_tendon_rows_per_env ||
+            td.row_count > cap.spatial_tendon_rows_per_env - td.row_offset)
+            return reject(Status::InvalidArgument, "tendon descriptor row range exceeds band capacity");
+        for (uint32_t i = 0u; i < td.item_count; ++i) {
+            const TendonPathItem& item = tendon_path_items[td.item_offset + i];
+            if (item.kind == kTendonItemSite && item.index >= tendon_sites.size())
+                return reject(Status::InvalidArgument, "tendon site item out of range");
+            if (item.kind == kTendonItemGeom &&
+                (item.index >= tendon_wrap_geoms.size() ||
+                 (item.side_site != kInvalidTendonIndex && item.side_site >= tendon_sites.size())))
+                return reject(Status::InvalidArgument, "tendon wrap geom item out of range");
+            if (item.kind == kTendonItemPulley && (!std::isfinite(item.coef) || !(item.coef > 0.0f)))
+                return reject(Status::InvalidArgument, "tendon pulley divisor must be positive");
+            if (item.kind == kTendonItemJoint && (item.index >= cap.links_per_env || !std::isfinite(item.coef)))
+                return reject(Status::InvalidArgument, "fixed tendon joint item out of range");
+        }
+    }
+    for (const TendonActuatorDesc& act : tendon_actuators) {
+        if (act.tendon_index >= tendon_descs.size() || act.mode > kTendonActVelocity ||
+            act.row_offset >= cap.spatial_tendon_rows_per_env || !std::isfinite(act.gear))
+            return reject(Status::InvalidArgument, "tendon actuator descriptor is invalid");
     }
     return ValidateVertexBlocks(reason);
 }
@@ -2084,6 +2184,12 @@ void MoveModelMembers(Model& dst, Model&& src) {
     // MLS-MPM material table: MISSING here dropped it on every move, so the World
     // seed guard saw an empty table and skipped staging it (device table all-zero).
     dst.mpm_materials = std::move(src.mpm_materials);
+    dst.tendon_sites = std::move(src.tendon_sites);
+    dst.tendon_wrap_geoms = std::move(src.tendon_wrap_geoms);
+    dst.tendon_path_items = std::move(src.tendon_path_items);
+    dst.tendon_descs = std::move(src.tendon_descs);
+    dst.tendon_actuators = std::move(src.tendon_actuators);
+    dst.initial_tendon_ctrl = std::move(src.initial_tendon_ctrl);
 }
 
 }  // namespace

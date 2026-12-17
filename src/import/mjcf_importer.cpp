@@ -124,9 +124,29 @@ struct MjcfJointDefaults {
 struct MjcfGeneralDefaults {
     float gear = 1.0f;
     float force_limit = 0.0f;
+    bool has_force_range = false;
+    float force_range[2] = {-1.0e30f, 1.0e30f};
+    int force_limited = -1;
+    bool has_ctrl_range = false;
+    float ctrl_range[2] = {-1.0e30f, 1.0e30f};
+    int ctrl_limited = -1;
     float gain = 1.0f;
     float bias[3] = {0.0f, 0.0f, 0.0f};
     bool affine = false;
+};
+
+struct MjcfTendonDefaults {
+    int limited = -1;
+    bool has_range = false;
+    float range[2] = {0.0f, 0.0f};
+    float margin = 0.0f;
+    float stiffness = 0.0f;
+    float damping = 0.0f;
+    float spring_length[2] = {-1.0f, -1.0f};
+    bool unilateral_spring = false;
+    float frictionloss = 0.0f;
+    constraint::SolverReference limit_reference;
+    constraint::SolverReference friction_reference;
 };
 
 // Per-class <geom> contact-attribute defaults (v0.8 C1b). Each field carries a
@@ -178,6 +198,7 @@ struct MjcfDefaultClass {
     MjcfGeneralDefaults general;
     MjcfGeomDefaults geom;
     MjcfSiteDefaults site;
+    MjcfTendonDefaults tendon;
 };
 
 struct MjcfDefaults {
@@ -202,6 +223,7 @@ struct MjcfHeightField {
 // A named MJCF <site>: the body it rides on plus its body-local frame. A sensor
 // that references the site mounts on that body with this frame as its offset.
 struct MjcfSite {
+    scene::SiteId id = scene::kInvalidSite;
     scene::BodyId body = scene::kInvalidBody;
     math::Transform local = math::Transform::Identity();
     sensor::TactileConfig region;
@@ -210,6 +232,7 @@ struct MjcfSite {
 struct MjcfParseContext {
     std::unordered_map<std::string, scene::BodyId> body_ids;
     std::unordered_map<std::string, scene::JointId> joint_ids;
+    std::unordered_map<std::string, scene::TendonId> tendon_ids;
     std::unordered_map<std::string, scene::MaterialId> material_ids;
     std::unordered_map<std::string, std::string> texture_files;
     std::unordered_map<std::string, MjcfMeshAsset> mesh_assets;
@@ -343,13 +366,48 @@ void ApplyGeneralDefault(tinyxml2::XMLElement* general_elem, MjcfDefaultClass* d
         return;
     }
     general_elem->QueryFloatAttribute("gear", &defaults->general.gear);
-    ParseRange(general_elem->Attribute("forcerange"),
-               defaults->general.force_limit,
-               defaults->general.force_limit);
+    if (const char* fr = general_elem->Attribute("forcerange")) {
+        ParseRange(fr, defaults->general.force_range[0], defaults->general.force_range[1]);
+        defaults->general.has_force_range = true;
+        defaults->general.force_limit = defaults->general.force_range[1];
+    }
+    defaults->general.force_limited =
+        ParseLimited(general_elem->Attribute("forcelimited"), defaults->general.force_limited);
+    if (const char* cr = general_elem->Attribute("ctrlrange")) {
+        ParseRange(cr, defaults->general.ctrl_range[0], defaults->general.ctrl_range[1]);
+        defaults->general.has_ctrl_range = true;
+    }
+    defaults->general.ctrl_limited =
+        ParseLimited(general_elem->Attribute("ctrllimited"), defaults->general.ctrl_limited);
     ParseFloatList(general_elem->Attribute("gainprm"), &defaults->general.gain, 1);
     ParseFloatList(general_elem->Attribute("biasprm"), defaults->general.bias, 3);
     if (const char* bias = general_elem->Attribute("biastype"))
         defaults->general.affine = std::string(bias) == "affine";
+}
+
+void ApplyTendonDefault(const tinyxml2::XMLElement* tendon_elem, MjcfDefaultClass* defaults) {
+    if (tendon_elem == nullptr || defaults == nullptr) return;
+    MjcfTendonDefaults& t = defaults->tendon;
+    t.limited = ParseLimited(tendon_elem->Attribute("limited"), t.limited);
+    if (const char* range = tendon_elem->Attribute("range")) {
+        ParseRange(range, t.range[0], t.range[1]);
+        t.has_range = true;
+    }
+    tendon_elem->QueryFloatAttribute("margin", &t.margin);
+    tendon_elem->QueryFloatAttribute("stiffness", &t.stiffness);
+    tendon_elem->QueryFloatAttribute("damping", &t.damping);
+    if (const char* sl = tendon_elem->Attribute("springlength")) {
+        float vals[2] = {-1.0f, -1.0f};
+        const int n = ParseFloatList(sl, vals, 2);
+        if (n == 1) { t.spring_length[0] = vals[0]; t.spring_length[1] = vals[0]; }
+        else if (n >= 2) { t.spring_length[0] = vals[0]; t.spring_length[1] = vals[1]; }
+    }
+    tendon_elem->QueryBoolAttribute("nuka:unilateral", &t.unilateral_spring);
+    tendon_elem->QueryFloatAttribute("frictionloss", &t.frictionloss);
+    ParseFloatList(tendon_elem->Attribute("solreflimit"), t.limit_reference.solref, 2);
+    ParseFloatList(tendon_elem->Attribute("solimplimit"), t.limit_reference.solimp, 5);
+    ParseFloatList(tendon_elem->Attribute("solreffriction"), t.friction_reference.solref, 2);
+    ParseFloatList(tendon_elem->Attribute("solimpfriction"), t.friction_reference.solimp, 5);
 }
 
 // Read the C1b contact attributes from a <default>'s <geom> child into the
@@ -531,6 +589,7 @@ void ParseDefaultElement(tinyxml2::XMLElement* default_elem,
     ApplyGeneralDefault(default_elem->FirstChildElement("general"), &current);
     ApplyGeomDefault(default_elem->FirstChildElement("geom"), &current);
     ApplySiteDefault(default_elem->FirstChildElement("site"), &current.site);
+    ApplyTendonDefault(default_elem->FirstChildElement("tendon"), &current);
 
     if (const char* class_name = default_elem->Attribute("class")) {
         defaults->classes[class_name] = current;
@@ -1276,7 +1335,13 @@ void ParseBody(tinyxml2::XMLElement* body_elem,
         const char* site_class = site->Attribute("class");
         auto description = DefaultClassOrRoot(context.defaults, site_class ? site_class : child_class).site;
         ApplySiteDefault(site, &description);
-        context.site_ids[site_name] = ResolveSite(description, body_id, context);
+        MjcfSite resolved = ResolveSite(description, body_id, context);
+        scene::SiteRecord srec;
+        srec.name = site_name;
+        srec.body_id = body_id;
+        srec.local_transform = resolved.local;
+        resolved.id = scene.AddSite(std::move(srec));
+        context.site_ids[site_name] = resolved;
     }
 
     // Body-nested lights attach to this body: their local transform composes with
@@ -1408,6 +1473,133 @@ float JointInertiaAtRest(const scene::SceneIR& scene, scene::JointId joint_id) {
     return inertia;
 }
 
+void ParseTendons(tinyxml2::XMLElement* mujoco,
+                  scene::SceneIR& scene,
+                  MjcfParseContext& context) {
+    auto* tendon_root = mujoco->FirstChildElement("tendon");
+    if (!tendon_root) return;
+
+    for (auto* elem = tendon_root->FirstChildElement(); elem != nullptr; elem = elem->NextSiblingElement()) {
+        const std::string tag = elem->Name() ? elem->Name() : "";
+        if (tag != "spatial" && tag != "fixed")
+            throw std::runtime_error("MJCF: unsupported <tendon> child <" + tag + ">");
+
+        const MjcfTendonDefaults& def =
+            DefaultClassOrRoot(context.defaults, elem->Attribute("class")).tendon;
+        scene::TendonRecord rec;
+        rec.name = elem->Attribute("name") ? elem->Attribute("name") : ("tendon_" + std::to_string(scene.SpatialTendonCount()));
+        rec.kind = tag == "spatial" ? scene::TendonKind::Spatial : scene::TendonKind::Fixed;
+        rec.law_source = constraint::LawSource::MuJoCo;
+        rec.range[0] = def.range[0];
+        rec.range[1] = def.range[1];
+        bool has_range = def.has_range;
+        int limited = def.limited;
+        rec.margin = def.margin;
+        rec.stiffness = def.stiffness;
+        rec.damping = def.damping;
+        rec.spring_length[0] = def.spring_length[0];
+        rec.spring_length[1] = def.spring_length[1];
+        rec.unilateral_spring = def.unilateral_spring;
+        rec.frictionloss = def.frictionloss;
+        rec.limit_reference = def.limit_reference;
+        rec.friction_reference = def.friction_reference;
+
+        if (const char* range = elem->Attribute("range")) {
+            ParseRange(range, rec.range[0], rec.range[1]);
+            has_range = true;
+        }
+        limited = ParseLimited(elem->Attribute("limited"), limited);
+        rec.limited = has_range && limited != 0;
+        elem->QueryFloatAttribute("margin", &rec.margin);
+        elem->QueryFloatAttribute("stiffness", &rec.stiffness);
+        elem->QueryFloatAttribute("damping", &rec.damping);
+        if (const char* sl = elem->Attribute("springlength")) {
+            float vals[2] = {-1.0f, -1.0f};
+            const int n = ParseFloatList(sl, vals, 2);
+            if (n == 1) { rec.spring_length[0] = vals[0]; rec.spring_length[1] = vals[0]; }
+            else if (n >= 2) { rec.spring_length[0] = vals[0]; rec.spring_length[1] = vals[1]; }
+        }
+        elem->QueryBoolAttribute("nuka:unilateral", &rec.unilateral_spring);
+        elem->QueryFloatAttribute("frictionloss", &rec.frictionloss);
+        ParseFloatList(elem->Attribute("solreflimit"), rec.limit_reference.solref, 2);
+        ParseFloatList(elem->Attribute("solimplimit"), rec.limit_reference.solimp, 5);
+        ParseFloatList(elem->Attribute("solreffriction"), rec.friction_reference.solref, 2);
+        ParseFloatList(elem->Attribute("solimpfriction"), rec.friction_reference.solimp, 5);
+
+        if (rec.kind == scene::TendonKind::Spatial) {
+            uint32_t site_count = 0u;
+            for (auto* child = elem->FirstChildElement(); child != nullptr; child = child->NextSiblingElement()) {
+                const std::string ctag = child->Name() ? child->Name() : "";
+                scene::TendonPathItemRecord item;
+                if (ctag == "site") {
+                    const char* sname = child->Attribute("site");
+                    const auto it = sname ? context.site_ids.find(sname) : context.site_ids.end();
+                    if (it == context.site_ids.end() || it->second.id == scene::kInvalidSite)
+                        throw std::runtime_error("MJCF: spatial tendon '" + rec.name + "' references unknown site");
+                    item.kind = scene::TendonItemKind::Site;
+                    item.site_id = it->second.id;
+                    ++site_count;
+                } else if (ctag == "geom") {
+                    const char* gname = child->Attribute("geom");
+                    const auto it = gname ? context.geom_ids.find(gname) : context.geom_ids.end();
+                    if (it == context.geom_ids.end())
+                        throw std::runtime_error("MJCF: spatial tendon '" + rec.name + "' references unknown wrap geom");
+                    const auto shape_type = scene.GetShape(it->second).type;
+                    if (shape_type != scene::ShapeType::Sphere && shape_type != scene::ShapeType::Cylinder)
+                        throw std::runtime_error("MJCF: tendon wrap geom must be sphere or cylinder");
+                    item.kind = scene::TendonItemKind::Geom;
+                    item.shape_id = it->second;
+                    if (const char* ss = child->Attribute("sidesite")) {
+                        const auto sit = context.site_ids.find(ss);
+                        if (sit == context.site_ids.end() || sit->second.id == scene::kInvalidSite)
+                            throw std::runtime_error("MJCF: spatial tendon '" + rec.name + "' references unknown sidesite");
+                        item.side_site_id = sit->second.id;
+                    }
+                } else if (ctag == "pulley") {
+                    float divisor = 1.0f;
+                    child->QueryFloatAttribute("divisor", &divisor);
+                    if (!std::isfinite(divisor) || !(divisor > 0.0f))
+                        throw std::runtime_error("MJCF: tendon pulley divisor must be finite and positive");
+                    item.kind = scene::TendonItemKind::Pulley;
+                    item.coef = divisor;
+                } else {
+                    throw std::runtime_error("MJCF: unsupported spatial tendon child <" + ctag + ">");
+                }
+                rec.items.push_back(item);
+            }
+            if (site_count < 2u)
+                throw std::runtime_error("MJCF: spatial tendon '" + rec.name + "' requires at least two sites");
+        } else {
+            for (auto* child = elem->FirstChildElement(); child != nullptr; child = child->NextSiblingElement()) {
+                const std::string ctag = child->Name() ? child->Name() : "";
+                if (ctag != "joint")
+                    throw std::runtime_error("MJCF: unsupported fixed tendon child <" + ctag + ">");
+                const scene::JointId jid = ResolveJoint(child->Attribute("joint"), context);
+                if (jid == scene::kInvalidJoint)
+                    throw std::runtime_error("MJCF: fixed tendon '" + rec.name + "' references unknown joint");
+                const auto jtype = scene.GetJoint(jid).type;
+                if (jtype != scene::JointType::Revolute && jtype != scene::JointType::Prismatic)
+                    throw std::runtime_error("MJCF: fixed tendon requires scalar hinge or slide joints");
+                float coef = 1.0f;
+                child->QueryFloatAttribute("coef", &coef);
+                if (!std::isfinite(coef))
+                    throw std::runtime_error("MJCF: fixed tendon joint coef must be finite");
+                scene::TendonPathItemRecord item;
+                item.kind = scene::TendonItemKind::Joint;
+                item.joint_id = jid;
+                item.coef = coef;
+                rec.items.push_back(item);
+            }
+            if (rec.items.empty())
+                throw std::runtime_error("MJCF: fixed tendon '" + rec.name + "' requires at least one joint");
+        }
+
+        const std::string tname = rec.name;
+        const scene::TendonId tid = scene.AddSpatialTendon(std::move(rec));
+        context.tendon_ids[tname] = tid;
+    }
+}
+
 void ParseActuators(tinyxml2::XMLElement* mujoco,
                     scene::SceneIR& scene,
                     const MjcfParseContext& context) {
@@ -1452,6 +1644,60 @@ void ParseActuators(tinyxml2::XMLElement* mujoco,
             ParseFloatList(actuator->Attribute("gainprm"), &gain, 1);
             ParseFloatList(actuator->Attribute("biasprm"), bias, 3);
             if (const char* type = actuator->Attribute("biastype")) affine = std::string(type) == "affine";
+        }
+        if (const char* tendon_name = actuator->Attribute("tendon")) {
+            const auto tit = context.tendon_ids.find(tendon_name);
+            if (tit == context.tendon_ids.end())
+                throw std::runtime_error("MJCF: actuator '" + record.name + "' references unknown tendon '" + tendon_name + "'");
+            record.tendon_id = tit->second;
+            record.joint_id = scene::kInvalidJoint;
+            record.gear = gear;
+            record.has_force_range = defaults.general.has_force_range;
+            record.force_range[0] = defaults.general.force_range[0];
+            record.force_range[1] = defaults.general.force_range[1];
+            int flim = defaults.general.force_limited;
+            if (const char* fr = actuator->Attribute("forcerange")) {
+                ParseRange(fr, record.force_range[0], record.force_range[1]);
+                record.has_force_range = true;
+            }
+            flim = ParseLimited(actuator->Attribute("forcelimited"), flim);
+            record.has_force_range = record.has_force_range && flim != 0;
+            if (record.has_force_range)
+                record.force_limit = std::max(std::fabs(record.force_range[0]), std::fabs(record.force_range[1]));
+            record.has_ctrl_range = defaults.general.has_ctrl_range;
+            record.ctrl_range[0] = defaults.general.ctrl_range[0];
+            record.ctrl_range[1] = defaults.general.ctrl_range[1];
+            int clim = defaults.general.ctrl_limited;
+            if (const char* cr = actuator->Attribute("ctrlrange")) {
+                ParseRange(cr, record.ctrl_range[0], record.ctrl_range[1]);
+                record.has_ctrl_range = true;
+            }
+            clim = ParseLimited(actuator->Attribute("ctrllimited"), clim);
+            record.has_ctrl_range = record.has_ctrl_range && clim != 0;
+            actuator->QueryBoolAttribute("nuka:pull_only", &record.pull_only);
+            if (tag == "position") {
+                record.type = scene::ActuatorType::Position;
+                record.gain = gain;
+                record.damping = -bias[2] > 0.0f ? -bias[2] : 0.0f;
+            } else if (tag == "velocity") {
+                record.type = scene::ActuatorType::Velocity;
+                record.gain = gain;
+                record.damping = gain;
+            } else if (!affine || (bias[1] == 0.0f && bias[2] == 0.0f)) {
+                record.type = scene::ActuatorType::Motor;
+                record.gain = gain;
+                record.damping = 0.0f;
+            } else if (bias[1] != 0.0f) {
+                record.type = scene::ActuatorType::Position;
+                record.gain = -bias[1];
+                record.damping = -bias[2];
+            } else {
+                record.type = scene::ActuatorType::Velocity;
+                record.gain = -bias[2];
+                record.damping = -bias[2];
+            }
+            scene.AddActuator(std::move(record));
+            continue;
         }
         record.joint_id = ResolveJoint(actuator->Attribute("joint"), context);
         if (record.joint_id == scene::kInvalidJoint)
@@ -1690,8 +1936,6 @@ void RejectUnsupportedElements(const tinyxml2::XMLElement* element) {
             throw std::runtime_error("MJCF: <" + tag + "> is unsupported");
         RejectUnsupportedElements(child);
     }
-    if (std::string(element->Name()) == "tendon" && element->FirstChildElement() != nullptr)
-        throw std::runtime_error("MJCF: tendons are unsupported");
 }
 
 } // namespace
@@ -1768,6 +2012,22 @@ scene::SceneIR LoadMjcf(const std::string& path) {
         context.world_body = AddStaticBody("world", scene);
         ParseGeoms(worldbody, context.world_body, scene, context, nullptr, nullptr);
     }
+    for (auto* site = worldbody->FirstChildElement("site");
+         site != nullptr;
+         site = site->NextSiblingElement("site")) {
+        const char* site_name = site->Attribute("name");
+        if (!site_name) continue;
+        const char* site_class = site->Attribute("class");
+        auto description = DefaultClassOrRoot(context.defaults, site_class).site;
+        ApplySiteDefault(site, &description);
+        MjcfSite resolved = ResolveSite(description, scene::kInvalidBody, context);
+        scene::SiteRecord srec;
+        srec.name = site_name;
+        srec.body_id = scene::kInvalidBody;
+        srec.local_transform = resolved.local;
+        resolved.id = scene.AddSite(std::move(srec));
+        context.site_ids[site_name] = resolved;
+    }
     for (auto* body = worldbody->FirstChildElement("body");
          body != nullptr;
          body = body->NextSiblingElement("body")) {
@@ -1775,6 +2035,7 @@ scene::SceneIR LoadMjcf(const std::string& path) {
     }
 
     ParseJointEqualities(mujoco, scene, context);
+    ParseTendons(mujoco, scene, context);
     ParseActuators(mujoco, scene, context);
     ParseSensors(mujoco, scene, context);
     // <contact> is parsed LAST so all body + geom names already resolve.

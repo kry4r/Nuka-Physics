@@ -17,7 +17,8 @@ __device__ inline void CacheLawRow(const System& a, Head& h, const NkRow& row) {
     const bool elliptic = cone && (rf & flags::kMuJoCo);
     const uint32_t excluded = flags::kFriction | flags::kBlockTangent | flags::kVelocityOnly |
                               flags::kMuJoCo | flags::kMaterialBlock;
-    const bool pos_ok = !(rf & excluded) && (rf & (flags::kContactNormal | flags::kJointLimit));
+    const bool pos_ok = !(rf & excluded) &&
+        (rf & (flags::kContactNormal | flags::kJointLimit | flags::kTendonLimit));
     h.stride = uint16_t(row.group_normal_count);
     if (!cone) {
         h.lower = row.lower;

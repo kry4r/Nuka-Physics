@@ -988,8 +988,20 @@ __global__ void EnergyLedgerKernel(ModelView m, DataView d, ReadoutEnergyLedgerP
                 add(EnergyColumn::LimitLoss, -work);
                 store(nk::EnergyRowKind::Limit, a.physical + b.physical, EnergyColumn::LimitLoss,
                       EnergyColumn::LimitLoss);
-            }
-            else {
+            } else if (r.flags & nk::nk_row_flags::kTendonDrive) {
+                add(EnergyColumn::DriveWork, work);
+                record(nk::EnergyRowKind::TendonDrive, 0.0, {});
+            } else if (r.flags & nk::nk_row_flags::kTendonElastic) {
+                add(EnergyColumn::PassiveLoss, -work);
+                record(nk::EnergyRowKind::TendonElastic, 0.0, {});
+            } else if (r.flags & nk::nk_row_flags::kTendonFriction) {
+                add(EnergyColumn::FrictionLoss, -work);
+                record(nk::EnergyRowKind::TendonFriction, 0.0, {});
+            } else if (r.flags & nk::nk_row_flags::kTendonLimit) {
+                add(EnergyColumn::LimitLoss, -work);
+                store(nk::EnergyRowKind::TendonLimit, a.physical + b.physical, EnergyColumn::LimitLoss,
+                      EnergyColumn::LimitLoss);
+            } else {
                 add(EnergyColumn::UnclassifiedRowWork, work);
                 atomicOr(coverage, nk::energy_status::kUnclassifiedRows);
                 record(nk::EnergyRowKind::Other, 0.0, {});

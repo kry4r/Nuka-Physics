@@ -340,6 +340,9 @@ Status OpReferenceWeights(const ModelView& model, const DataView& data,
             MassWorkBytes(p.max_dof, 0u, 2u * p.max_dof + links), stream, state, model, data,
             MakeArticulationTreeView(model), p);
     }
+    if (p.spatial_tendons_per_env > 0u) {
+        if (LaunchTendonReferenceWeights(model, data, p, stream) != Status::Ok) return Status::Failed;
+    }
     return LaunchOk(stream);
 }
 
