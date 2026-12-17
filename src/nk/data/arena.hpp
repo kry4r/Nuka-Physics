@@ -1,16 +1,5 @@
 #pragma once
-// ---------------------------------------------------------------------------
-// nk::Arena — the data-owned device memory (plan §3.3).
-//
-// Arena owns the TWO phi Buffers of an nk::Data (Persistent / Scratch)
-// sized from the Model capacities x env_count via the generated arena_layout
-// table. Each data-owned field gets one 256B-aligned segment within its arena's
-// buffer; the layout is env-major and DETERMINISTIC (same Model + env_count =>
-// byte-identical segment table). Ptr(FieldId) / Ptr<T>(FieldId) return the
-// device base of a field's segment. Zero-initialized via BufferI memset.
-//
-// PURE C++ — zero CUDA tokens. All device memory via phi::BufferType/BufferI.
-// ---------------------------------------------------------------------------
+// Data-owned persistent and scratch device arenas with deterministic 256B layout.
 
 #include <cstdint>
 #include <vector>
@@ -45,9 +34,7 @@ public:
     // unallocated.
     phi::Status ZeroAll();
 
-    // Host->field upload / field->host download through BufferI (init-time
-    // seeding + test readback; NOT a per-step path). `byte_offset` is relative
-    // to the field's segment base. Returns false on a bad field / range.
+    // Host->field upload/download via BufferI at a segment-relative byte offset.
     bool UploadField(FieldId id, const void* src, uint64_t bytes,
                      uint64_t byte_offset = 0) const;
     bool DownloadField(FieldId id, void* dst, uint64_t bytes,
@@ -67,10 +54,14 @@ public:
     };
     const std::vector<Segment>& Segments() const { return segments_; }
 
-    // Compute the segment table + per-arena totals WITHOUT allocating (the
-    // determinism gate compares two of these). Pure function of `caps`.
+    // Computes deterministic segment offsets and totals without allocating.
     static constexpr int kArenaCount = 2;
     static std::vector<Segment> ComputeSegments(const ModelCapacities& caps,
+                                                 uint64_t arena_bytes[kArenaCount]);
+    static std::vector<Segment> ComputeSegments(const ModelCapacities& caps,
+                                                 const phi::OpCall* calls,
+                                                 int call_count,
+                                                 bool allow_aliasing,
                                                  uint64_t arena_bytes[kArenaCount]);
 
     phi::Buffer* PersistentBuffer() const { return persistent_; }

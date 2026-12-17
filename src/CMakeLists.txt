@@ -665,6 +665,7 @@ add_library(nuka_nk STATIC
     nk/model/model.cpp
     nk/model/articulation_ik.cpp
     nk/data/arena.cpp
+    nk/data/scratch_planner.cpp
     nk/data/data.cpp
     nk/pipeline/pipeline.cpp
     nk/pipeline/coupling_provider.cpp
@@ -820,11 +821,12 @@ if(CMAKE_CUDA_COMPILER)
     # -------------------------------------------------------------------------
     add_library(nuka_scene_cook STATIC
         scene/cook/cook_to_model.cpp
+        scene/cook/cook_scene_rigid.cpp
+        scene/cook/cook_terrain.cpp
+        scene/cook/cook_vbd_media.cpp
+        scene/cook/cook_mpm_media.cpp
         scene/cook/settle.cpp
         scene/cook/placement.cpp
-        # L1-c: union_cook.cpp (CookSceneToUnionTemplate — the .nks h1_cup_table
-        # -> UnionSceneTemplate cook) was DELETED with the UnionCsr path. The one
-        # general cook is cook_to_model.cpp (CookSceneToModel -> PairDriven).
     )
     set_target_properties(nuka_scene_cook PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
