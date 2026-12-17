@@ -18,6 +18,7 @@ using ActuatorId = uint32_t;
 using MediaId = uint32_t;
 using TerrainId = uint32_t;
 using ScriptId = uint32_t;
+using LoopConstraintId = uint32_t;
 
 constexpr BodyId  kInvalidBody  = ~uint32_t(0);
 constexpr JointId kInvalidJoint = ~uint32_t(0);
@@ -26,6 +27,14 @@ constexpr MaterialId kInvalidMaterial = ~uint32_t(0);
 constexpr MediaId kInvalidMedia = ~uint32_t(0);
 constexpr TerrainId kInvalidTerrain = ~uint32_t(0);
 constexpr ScriptId kInvalidScript = ~uint32_t(0);
+constexpr LoopConstraintId kInvalidLoopConstraint = ~uint32_t(0);
+
+enum class LoopConstraintType : uint8_t {
+    Connect = 0,
+    DistanceRod = 1,
+    Revolute = 3,
+    Weld = 6
+};
 
 enum class JointType : uint8_t {
     Revolute,

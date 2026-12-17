@@ -63,6 +63,7 @@ constexpr uint32_t kHeadCached = 1u << 6;
 constexpr uint32_t kHeadPosEligible = 1u << 7;
 constexpr uint32_t kHeadSpeculative = 1u << 8;
 constexpr uint32_t kHeadSpanReady = 1u << 9;
+constexpr uint32_t kHeadBilateral = 1u << 10;
 
 struct Head {
     uint32_t slot, first;

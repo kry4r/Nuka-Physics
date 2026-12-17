@@ -484,6 +484,7 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::JointActuatorGravityCompensation, DlpackDtype::kU32, 1, false},  // joint_actuator_gravity_compensation
     {FieldId::JointGravityForce, DlpackDtype::kF32, 1, true},  // joint_gravity_force
     {FieldId::EnergyJointStartAngularVelocity, DlpackDtype::kF32, 2, false},  // energy_joint_start_angular_velocity
+    {FieldId::LoopConstraints, DlpackDtype::kU32, 2, false},  // loop_constraints
 };
 
 } // namespace nuka::nk

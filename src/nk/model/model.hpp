@@ -22,6 +22,7 @@
 #include "math/vec3.hpp"
 #include "nk/contact/contact_profile.hpp"
 #include "nk/material/mpm_material.hpp"
+#include "nk/model/loop_closure.hpp"
 #include "nk/solve/vertex_block.hpp"
 #include "sensor/state_types.hpp"
 #include "phi/backend.hpp"   // phi::ModelView, BufferType, Buffer (forward + wrappers)
@@ -59,6 +60,8 @@ struct ModelCapacities {
     uint32_t joint_limit_rows_per_env = 0; // stable lower/upper slots when any bound exists
     uint32_t joint_friction_rows_per_env = 0; // one scalar slot per link when friction is authored
     uint32_t joint_drive_rows_per_env = 0;
+    uint32_t bilateral_loop_count_per_env = 0u;
+    uint32_t bilateral_loop_rows_per_env = 0u;
     uint32_t mimic_couplings_per_env = 0;  // links whose joint follows another; they take no rows
     bool inverse_dynamics_controls = false;
     // A row joins two articulated owners only when some filtered shape pair does;
@@ -594,6 +597,10 @@ public:
     // POD locates each grid into the flat `heightfield_heights` pool.
     std::vector<HeightfieldData> heightfields;          // cooked heightfield descriptors.
     std::vector<float>           heightfield_heights;   // flat row-major grid pool.
+    std::vector<LoopConstraintDesc> loop_constraints;
+    float loop_position_beta = 0.8f;
+    float loop_position_slop = 1.0e-7f;
+    float loop_position_reg  = 1.0e-7f;
 
     // The field schema is the generated FieldId enum + arena_layout table; Model
     // exposes the capacities the layout multiplies by. (No per-field storage here

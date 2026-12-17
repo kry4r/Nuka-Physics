@@ -509,6 +509,7 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Persistent, FieldOwner::Model, FieldPer::Link, 1, 1, 4, 0},  // joint_actuator_gravity_compensation
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 1, 4, 0},  // joint_gravity_force
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Link, 1, 3, 12, 0},  // energy_joint_start_angular_velocity
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 40, 1, 160, 0},  // loop_constraints
 };
 
 inline constexpr const FieldLayout& LayoutOf(FieldId id) {

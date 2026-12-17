@@ -151,6 +151,25 @@ struct JointRecord {
     float mimic_offset                     = 0.0f;
 };
 
+// Bilateral closed-loop constraint joining two bodies or a body and the world frame.
+struct LoopConstraintRecord {
+    std::string name;
+    LoopConstraintId id                    = kInvalidLoopConstraint;
+    BodyId body_a                          = kInvalidBody;
+    BodyId body_b                          = kInvalidBody;
+    LoopConstraintType type                = LoopConstraintType::Connect;
+    math::Transform frame_a                = math::Transform::Identity();
+    math::Transform frame_b                = math::Transform::Identity();
+    math::Vec3 axis_a                      = {0.0f, 0.0f, 1.0f};
+    math::Vec3 axis_b                      = {0.0f, 0.0f, 1.0f};
+    float rest_length                      = -1.0f;
+    float torquescale                      = 1.0f;
+    constraint::LawSource law_source       = constraint::LawSource::None;
+    constraint::SolverReference reference;
+    float regularization                   = 0.0f;
+    bool active                            = true;
+};
+
 // Render-camera intrinsics carried inside a Camera/Depth SensorDesc. Width/height
 // are 0 until authored; vFOV is the physCamera-derived vertical field of view.
 struct CameraIntrinsics {
@@ -616,6 +635,7 @@ public:
 
     JointId  AddJoint(std::string name, BodyId parent, BodyId child);
     JointId  AddJoint(JointRecord record);
+    LoopConstraintId AddLoopConstraint(LoopConstraintRecord record);
 
     SensorId AddSensor(std::string name, BodyId body);
     SensorId AddSensor(SensorDesc record);
@@ -674,6 +694,7 @@ public:
     // -- counts -------------------------------------------------------------
     size_t RigidBodyCount() const;
     size_t JointCount()     const;
+    size_t LoopConstraintCount() const;
     size_t ShapeCount()     const;
     size_t SensorCount()    const;
     size_t MaterialCount()  const;
@@ -687,6 +708,7 @@ public:
     // -- accessors ----------------------------------------------------------
     const RigidBodyRecord&      GetBody(BodyId id)    const;
     const JointRecord&          GetJoint(JointId id)  const;
+    const LoopConstraintRecord& GetLoopConstraint(LoopConstraintId id) const;
     const CollisionShapeRecord& GetShape(ShapeId id)  const;
     const SensorDesc&           GetSensor(SensorId id) const;
     const MaterialRecord&       GetMaterial(MaterialId id) const;
@@ -704,6 +726,7 @@ public:
     // and SceneNode pointers obtained BEFORE a Get*Mut are invalidated by it.
     RigidBodyRecord&      GetBodyMut(BodyId id);
     JointRecord&          GetJointMut(JointId id);
+    LoopConstraintRecord& GetLoopConstraintMut(LoopConstraintId id);
     CollisionShapeRecord& GetShapeMut(ShapeId id);
     SensorDesc&           GetSensorMut(SensorId id);
     MaterialRecord&       GetMaterialMut(MaterialId id);
@@ -717,6 +740,7 @@ public:
     // -- bulk accessors -----------------------------------------------------
     const std::vector<RigidBodyRecord>&      Bodies()  const;
     const std::vector<JointRecord>&          Joints()  const;
+    const std::vector<LoopConstraintRecord>& LoopConstraints() const;
     const std::vector<CollisionShapeRecord>& Shapes()  const;
     const std::vector<SensorDesc>&           Sensors() const;
     const std::vector<MaterialRecord>&       Materials() const;
@@ -787,6 +811,7 @@ private:
 
     std::vector<RigidBodyRecord>      bodies_;
     std::vector<JointRecord>          joints_;
+    std::vector<LoopConstraintRecord> loop_constraints_;
     std::vector<CollisionShapeRecord> shapes_;
     std::vector<SensorDesc>           sensors_;
     std::vector<MaterialRecord>       materials_;

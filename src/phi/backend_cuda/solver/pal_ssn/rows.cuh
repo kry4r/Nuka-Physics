@@ -17,7 +17,9 @@ __device__ inline void CacheLawRow(const System& a, Head& h, const NkRow& row) {
     const bool elliptic = cone && (rf & flags::kMuJoCo);
     const uint32_t excluded = flags::kFriction | flags::kBlockTangent | flags::kVelocityOnly |
                               flags::kMuJoCo | flags::kMaterialBlock;
-    const bool pos_ok = !(rf & excluded) && (rf & (flags::kContactNormal | flags::kJointLimit));
+    const bool bilateral = (rf & flags::kBilateralLoop) != 0;
+    const bool pos_ok = !(rf & excluded) &&
+        (rf & (flags::kContactNormal | flags::kJointLimit | flags::kBilateralLoop));
     h.stride = uint16_t(row.group_normal_count);
     if (!cone) {
         h.lower = row.lower;
@@ -45,7 +47,8 @@ __device__ inline void CacheLawRow(const System& a, Head& h, const NkRow& row) {
     h.hflags = uint16_t((h.hflags & kHeadPosition) | kHeadCached | (contact ? kHeadContact : 0u) |
                (cone ? kHeadCone : 0u) | (elliptic ? kHeadElliptic : 0u) |
                (fixed ? kHeadFixed : 0u) | (pos_ok ? kHeadPosEligible : 0u) |
-               ((rf & flags::kSpeculative) ? kHeadSpeculative : 0u));
+               ((rf & flags::kSpeculative) ? kHeadSpeculative : 0u) |
+               (bilateral ? kHeadBilateral : 0u));
 }
 
 __device__ inline void CacheLaw(const System& a, Head& h) {
@@ -54,7 +57,11 @@ __device__ inline void CacheLaw(const System& a, Head& h) {
 
 __device__ inline Law ReadLaw(const System& a, const Head& h) {
     const bool contact = (h.hflags & kHeadContact) != 0;
-    if (a.position) return {0, FLT_MAX, 0, 0, {}, false, false, contact};
+    if (a.position) {
+        const bool bilateral = (h.hflags & kHeadBilateral) != 0;
+        const float pos_comp = (bilateral && h.weight > 0.0f) ? a.p.loop_position_reg * h.weight : 0.0f;
+        return {bilateral ? -FLT_MAX : 0.0f, FLT_MAX, 0, 0, {pos_comp, 0, 0}, false, false, contact};
+    }
     const bool elliptic = (h.hflags & kHeadElliptic) != 0;
     Vec3 comp{h.compliance_x, 0, 0};
     if (elliptic) {
@@ -649,9 +656,19 @@ __device__ inline bool Evaluate(const System& a, Head& h, bool moved) {
     }
     if (a.Axes(h) != 1) return EvaluateMulti(a, h, moved);
     if (moved) h.residual[0] = ForwardStateScalar(a, h);
+    const bool bilateral = (h.hflags & kHeadBilateral) != 0;
+    if (bilateral && h.weight == 0.0f) {
+        const bool changed = h.curvature.xx != 0.0f;
+        if (changed) h.curvature.xx = 0.0f;
+        h.impulse[0] = 0.0f;
+        h.hflags &= ~kHeadCurved;
+        for (uint32_t t = h.first; t < h.End(); ++t) a.s.live[a.s.terms[t].reverse] = 0u;
+        return changed;
+    }
     const float y = a.lambda[h.slot];
-    const float comp = a.position ? 0.0f : h.compliance_x;
-    const float lo = a.position ? 0.0f : h.lower;
+    const float comp = a.position
+        ? (bilateral ? a.p.loop_position_reg * h.weight : 0.0f) : h.compliance_x;
+    const float lo = a.position ? (bilateral ? -FLT_MAX : 0.0f) : h.lower;
     const float hi = a.position ? FLT_MAX : h.upper;
     if (y == 0.0f && comp == 0.0f && lo == 0.0f && h.residual[0] <= 0.0f) {
         const bool changed = h.curvature.xx != 0.0f;
@@ -794,9 +811,12 @@ __device__ inline double RowChange(const System& a, Head& h, float scale) {
         drop = double(h.product[0]) * double(scale);
     }
     if (!a.position && (h.hflags & kHeadFixed)) return -drop * double(h.impulse[0]);
+    const bool bilateral = (h.hflags & kHeadBilateral) != 0;
+    if (bilateral && h.weight == 0.0f) return 0.0;
     const float y = a.lambda[h.slot];
-    const float comp = a.position ? 0.0f : h.compliance_x;
-    const float lo = a.position ? 0.0f : h.lower;
+    const float comp = a.position
+        ? (bilateral ? a.p.loop_position_reg * h.weight : 0.0f) : h.compliance_x;
+    const float lo = a.position ? (bilateral ? -FLT_MAX : 0.0f) : h.lower;
     const float hi = a.position ? FLT_MAX : h.upper;
     if (y == 0.0f && comp == 0.0f && lo == 0.0f && h.residual[0] <= 0.0f && double(h.residual[0]) - drop <= 0.0)
         return 0.0;
@@ -832,13 +852,17 @@ __device__ inline Vec3 CheckLaw(const System& a, const Head& h) {
     if (a.Axes(h) != 1) return CheckLawMulti(a, h);
     const float fx = h.impulse[0], rx = h.residual[0];
     if (!isfinite(fx) || !isfinite(rx)) return (h.hflags & kHeadContact) ? Vec3{FLT_MAX, 0, 0} : Vec3{0, 0, FLT_MAX};
-    const float comp = a.position ? 0.0f : h.compliance_x;
-    const float lo = a.position ? 0.0f : h.lower;
+    const bool bilateral = (h.hflags & kHeadBilateral) != 0;
+    if (bilateral && h.weight == 0.0f) return {};
+    const float comp = a.position
+        ? (bilateral ? a.p.loop_position_reg * h.weight : 0.0f) : h.compliance_x;
+    const float lo = a.position ? (bilateral ? -FLT_MAX : 0.0f) : h.lower;
     const float hi = a.position ? FLT_MAX : h.upper;
     const float vx = comp * fx - rx;
     const float width = h.weight + comp;
     const float gap = vx > 0 ? fx - lo : hi - fx;
-    const float err = width > 0 ? fminf(fabsf(vx), width * gap) : gap > 0 ? fabsf(vx) : 0;
+    const float err = bilateral ? fabsf(vx)
+        : (width > 0 ? fminf(fabsf(vx), width * gap) : gap > 0 ? fabsf(vx) : 0);
     return (h.hflags & kHeadContact) ? Vec3{err, 0, 0} : Vec3{0, 0, err};
 }
 

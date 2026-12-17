@@ -31,6 +31,7 @@ SceneIR::SceneIR() = default;
 SceneIR::SceneIR(const SceneIR& other)
     : bodies_(other.bodies_),
       joints_(other.joints_),
+      loop_constraints_(other.loop_constraints_),
       shapes_(other.shapes_),
       sensors_(other.sensors_),
       materials_(other.materials_),
@@ -59,6 +60,7 @@ SceneIR& SceneIR::operator=(const SceneIR& other) {
     }
     bodies_        = other.bodies_;
     joints_        = other.joints_;
+    loop_constraints_ = other.loop_constraints_;
     shapes_        = other.shapes_;
     sensors_       = other.sensors_;
     materials_     = other.materials_;
@@ -178,6 +180,13 @@ JointId SceneIR::AddJoint(JointRecord record) {
     EnsureFacade();  // incremental projection needs a current facade
     joints_.push_back(std::move(record));
     ProjectJoint(joints_.back());
+    return id;
+}
+
+LoopConstraintId SceneIR::AddLoopConstraint(LoopConstraintRecord record) {
+    const auto id = static_cast<LoopConstraintId>(loop_constraints_.size());
+    record.id = id;
+    loop_constraints_.push_back(std::move(record));
     return id;
 }
 
@@ -375,6 +384,20 @@ bool SceneIR::RemoveBodySubtree(BodyId root) {
             }
         }
         joints_ = std::move(kept);
+    }
+
+    // Drop loop constraints referencing deleted bodies; remap surviving body ids.
+    {
+        std::vector<LoopConstraintRecord> kept;
+        kept.reserve(loop_constraints_.size());
+        for (auto& lc : loop_constraints_) {
+            if (body_deleted(lc.body_a) || body_deleted(lc.body_b)) continue;
+            lc.body_a = remap_body(lc.body_a);
+            lc.body_b = remap_body(lc.body_b);
+            lc.id = static_cast<LoopConstraintId>(kept.size());
+            kept.push_back(std::move(lc));
+        }
+        loop_constraints_ = std::move(kept);
     }
 
     // Actuators on a removed joint drop; survivors remap the joint reference.
@@ -591,6 +614,7 @@ JointId SceneIR::InsertJoint(JointRecord record) {
 
 size_t SceneIR::RigidBodyCount() const { return bodies_.size(); }
 size_t SceneIR::JointCount() const { return joints_.size(); }
+size_t SceneIR::LoopConstraintCount() const { return loop_constraints_.size(); }
 size_t SceneIR::ShapeCount() const { return shapes_.size(); }
 size_t SceneIR::SensorCount() const { return sensors_.size(); }
 size_t SceneIR::MaterialCount() const { return materials_.size(); }
@@ -613,6 +637,13 @@ const JointRecord& SceneIR::GetJoint(JointId id) const {
         throw std::out_of_range("SceneIR::GetJoint - invalid JointId");
     }
     return joints_[id];
+}
+
+const LoopConstraintRecord& SceneIR::GetLoopConstraint(LoopConstraintId id) const {
+    if (id >= loop_constraints_.size()) {
+        throw std::out_of_range("SceneIR::GetLoopConstraint - invalid LoopConstraintId");
+    }
+    return loop_constraints_[id];
 }
 
 const CollisionShapeRecord& SceneIR::GetShape(ShapeId id) const {
@@ -694,6 +725,13 @@ JointRecord& SceneIR::GetJointMut(JointId id) {
     return joints_[id];
 }
 
+LoopConstraintRecord& SceneIR::GetLoopConstraintMut(LoopConstraintId id) {
+    if (id >= loop_constraints_.size()) {
+        throw std::out_of_range("SceneIR::GetLoopConstraintMut - invalid LoopConstraintId");
+    }
+    return loop_constraints_[id];
+}
+
 CollisionShapeRecord& SceneIR::GetShapeMut(ShapeId id) {
     if (id >= shapes_.size()) {
         throw std::out_of_range("SceneIR::GetShapeMut - invalid ShapeId");
@@ -767,6 +805,9 @@ ScriptRecord& SceneIR::GetScriptMut(ScriptId id) {
 
 const std::vector<RigidBodyRecord>& SceneIR::Bodies() const { return bodies_; }
 const std::vector<JointRecord>& SceneIR::Joints() const { return joints_; }
+const std::vector<LoopConstraintRecord>& SceneIR::LoopConstraints() const {
+    return loop_constraints_;
+}
 const std::vector<CollisionShapeRecord>& SceneIR::Shapes() const { return shapes_; }
 const std::vector<SensorDesc>& SceneIR::Sensors() const { return sensors_; }
 const std::vector<MaterialRecord>& SceneIR::Materials() const { return materials_; }

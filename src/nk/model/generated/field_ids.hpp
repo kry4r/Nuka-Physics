@@ -470,6 +470,7 @@ enum class FieldId : uint16_t {
     JointActuatorGravityCompensation,  // joint_actuator_gravity_compensation (per:link arena:persistent owner:model)
     JointGravityForce,  // joint_gravity_force (per:link arena:scratch owner:data flags:[readout])
     EnergyJointStartAngularVelocity,  // energy_joint_start_angular_velocity (per:link arena:scratch owner:data)
+    LoopConstraints,  // loop_constraints (per:scalar arena:persistent owner:model elem:40 count:bilateral_loop_count_per_env)
     Count
 };
 
@@ -935,6 +936,7 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "joint_actuator_gravity_compensation",
     "joint_gravity_force",
     "energy_joint_start_angular_velocity",
+    "loop_constraints",
 };
 inline constexpr const char* FieldName(FieldId id) {
     return static_cast<int>(id) < kFieldCount ? kFieldNames[static_cast<int>(id)] : "unknown";

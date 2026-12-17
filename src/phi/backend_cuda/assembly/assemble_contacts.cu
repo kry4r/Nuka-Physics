@@ -1062,6 +1062,9 @@ Status OpAssembleRows(const ModelView& model, const DataView& data,
         return Status::Failed;
 
     // Extension seam: bilateral loop (assemble_loops.cu) and tendon (assemble_tendons.cu) bands emit here.
+    if (p->bilateral_loop_count_per_env > 0u &&
+        LaunchEmitLoopRows(model, data, *p, stream) != Status::Ok)
+        return Status::Failed;
     if (has_artic) {
         const auto state = MakeArticulationDeviceState(model, data, p->total_link_count, p->articulation_count);
         const uint32_t tiles = p->contact_rows_per_env == 0u ? 0u :

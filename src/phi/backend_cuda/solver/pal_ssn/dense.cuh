@@ -439,12 +439,16 @@ static __device__ __noinline__ void WideDenseMetric(const System& a, const Term&
 __device__ inline void FinishHead(const System& a, Head& h, const Law& law,
                                   double weight, const SymmetricMat3& metric, const SymmetricMat3& tangent) {
     h.weight = float(weight);
+    // Treat kinematically null bilateral axes (e.g., out-of-plane planar rows) as inactive.
+    if ((h.hflags & kHeadBilateral) && h.weight < 1.0e-12f) h.weight = 0.0f;
     h.previous = FLT_MAX;
     h.curvature = {};
     h.impulse[1] = h.impulse[2] = 0.0f;
     h.residual[1] = h.residual[2] = 0.0f;
     h.product[1] = h.product[2] = 0.0f;
-    h.penalty = Penalty(h.weight, law.compliance.x, law.elliptic, h.count);
+    const float comp_x = (a.position && (h.hflags & kHeadBilateral))
+        ? a.p.loop_position_reg * h.weight : law.compliance.x;
+    h.penalty = Penalty(h.weight, comp_x, law.elliptic, h.count);
     if (law.elliptic) {
         const auto er = aug::ComputeEllipticResponse(h.penalty, law.compliance);
         h.normal = er.dual_scale.x;

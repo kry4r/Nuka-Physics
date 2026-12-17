@@ -297,7 +297,9 @@ __device__ CompliantShare CompliantStorageForce(const NkRow& r, uint32_t row, do
     const double damping_impulse = stored[2];
     out.response = stored[3];
     const double inverse_mass = out.response + double(r.compliance_alpha);
-    if (!(impulse > 0.0) || !(inverse_mass > 0.0)) return out;
+    const bool valid_impulse = (r.flags & nk::nk_row_flags::kBilateralLoop)
+        ? (impulse != 0.0) : (impulse > 0.0);
+    if (!valid_impulse || !(inverse_mass > 0.0)) return out;
     out.damping = damping_impulse;
     out.conservative = impulse - damping_impulse;
     out.force = -out.conservative / double(p.dt) + 0.5 * stored[1];
@@ -360,7 +362,9 @@ __global__ void EnergyDampingSplitKernel(DataView d, ReadoutEnergyLedgerParams p
             storage[size_t{row} * 4u + 1u] = 0.0f;
             storage[size_t{row} * 4u + 2u] = 0.0f;
         }
-        spring |= member && CompliantSpringRow(rows[row], d, row) && d.lambda[row] > 0.0f;
+        const bool signed_spring = (rows[row].flags & nk::nk_row_flags::kBilateralLoop)
+            ? (d.lambda[row] != 0.0f) : (d.lambda[row] > 0.0f);
+        spring |= member && CompliantSpringRow(rows[row], d, row) && signed_spring;
         const uint32_t ballot = __ballot_sync(0xffffffffu, member);
         if (lane == 0u) warp_counts[warp] = __popc(ballot);
         __syncthreads();
@@ -988,6 +992,14 @@ __global__ void EnergyLedgerKernel(ModelView m, DataView d, ReadoutEnergyLedgerP
                 add(EnergyColumn::LimitLoss, -work);
                 store(nk::EnergyRowKind::Limit, a.physical + b.physical, EnergyColumn::LimitLoss,
                       EnergyColumn::LimitLoss);
+            } else if (r.flags & nk::nk_row_flags::kBilateralLoop) {
+                add(EnergyColumn::LimitLoss, -work);
+                if (r.flags & nk::nk_row_flags::kMuJoCo) {
+                    store(nk::EnergyRowKind::Bilateral, a.physical + b.physical, EnergyColumn::LimitLoss,
+                          EnergyColumn::LimitLoss);
+                } else {
+                    record(nk::EnergyRowKind::Bilateral, 0.0, {});
+                }
             }
             else {
                 add(EnergyColumn::UnclassifiedRowWork, work);

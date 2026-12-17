@@ -8,10 +8,12 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "nk/model/contact_capacity.hpp"
+#include "nk/model/loop_closure.hpp"
 #include "runtime/articulation/articulation_cooker.hpp"
 #include "runtime/articulation/articulation_state.hpp"
 #include "scene/ecs/components.hpp"
@@ -643,6 +645,206 @@ CookToModelResult CookSceneRigid(const SceneIR& scene, int env_count,
 
     model.filter_cross_env = false;
 
+    // Cook bilateral closed-loop constraints with canonical ordering and precomputed LCA.
+    if (!scene.LoopConstraints().empty()) {
+        auto finite_vec3 = [](const math::Vec3& v) {
+            return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+        };
+        auto finite_xform = [&](const math::Transform& tf) {
+            return finite_vec3(tf.position) && std::isfinite(tf.rotation.w) &&
+                   std::isfinite(tf.rotation.x) && std::isfinite(tf.rotation.y) &&
+                   std::isfinite(tf.rotation.z);
+        };
+        struct ResolvedSide {
+            uint32_t kind = nk::kNkSideStatic;
+            uint32_t index = ~0u;
+            uint32_t artic = ~0u;
+            math::Transform frame = math::Transform::Identity();
+            math::Vec3 axis{0.0f, 0.0f, 1.0f};
+            math::Transform world_frame = math::Transform::Identity();
+        };
+        auto resolve_side = [&](BodyId body, const math::Transform& local_frame,
+                                const math::Vec3& local_axis) -> ResolvedSide {
+            ResolvedSide s;
+            s.frame = local_frame;
+            s.axis = local_axis;
+            if (body == kInvalidBody) {
+                s.world_frame = local_frame;
+                return s;
+            }
+            if (body >= blob.body_count) {
+                throw std::runtime_error("CookToModel: loop constraint references invalid body");
+            }
+            if (body < model.body_to_link.size() && model.body_to_link[body] != ~uint32_t(0)) {
+                s.kind = nk::kNkSideArtic;
+                s.index = model.body_to_link[body];
+                s.artic = model.body_to_articulation[body];
+                const math::Transform world_body =
+                    s.index < model.articulation.initial_link_pose.size()
+                        ? model.articulation.initial_link_pose[s.index]
+                        : (body < blob.bodies.poses.size() ? blob.bodies.poses[body]
+                                                           : math::Transform::Identity());
+                s.world_frame = world_body * local_frame;
+                return s;
+            }
+            const math::Transform world_body =
+                body < blob.bodies.poses.size() ? blob.bodies.poses[body]
+                                                : math::Transform::Identity();
+            if (body < blob.bodies.is_static.size() && blob.bodies.is_static[body] != 0u) {
+                s.kind = nk::kNkSideStatic;
+                s.frame = world_body * local_frame;
+                s.world_frame = s.frame;
+                return s;
+            }
+            s.kind = nk::kNkSideRigid;
+            s.index = body;
+            s.world_frame = world_body * local_frame;
+            return s;
+        };
+        auto compute_lca = [&](uint32_t art, uint32_t link_a, uint32_t link_b) -> uint32_t {
+            const auto& ma = model.articulation;
+            const uint32_t art_off = art < ma.articulation_link_offset.size()
+                ? ma.articulation_link_offset[art] : 0u;
+            const uint32_t art_cnt = art < ma.articulation_link_count.size()
+                ? ma.articulation_link_count[art] : ma.link_count;
+            if (link_a < art_off || link_b < art_off ||
+                link_a >= art_off + art_cnt || link_b >= art_off + art_cnt) {
+                throw std::runtime_error("CookToModel: intra-articulation loop link out of range");
+            }
+            std::vector<uint8_t> seen(art_cnt, 0u);
+            uint32_t cur = link_a - art_off;
+            for (uint32_t hop = 0u; cur < art_cnt && hop <= art_cnt; ++hop) {
+                seen[cur] = 1u;
+                const uint32_t p = ma.parent_link[art_off + cur];
+                if (p == ~uint32_t(0)) break;
+                cur = p;
+            }
+            cur = link_b - art_off;
+            for (uint32_t hop = 0u; cur < art_cnt && hop <= art_cnt; ++hop) {
+                if (seen[cur] != 0u) return cur;
+                const uint32_t p = ma.parent_link[art_off + cur];
+                if (p == ~uint32_t(0)) break;
+                cur = p;
+            }
+            throw std::runtime_error("CookToModel: intra-articulation loop shares no ancestor");
+        };
+
+        struct CookedLoopEntry {
+            nk::LoopConstraintDesc desc;
+            uint32_t original_index = 0u;
+        };
+        std::vector<CookedLoopEntry> entries;
+        entries.reserve(scene.LoopConstraints().size());
+
+        for (uint32_t i = 0u; i < scene.LoopConstraints().size(); ++i) {
+            const LoopConstraintRecord& lc = scene.LoopConstraints()[i];
+            nk::LoopConstraintKind kind = nk::LoopConstraintKind::Connect;
+            switch (lc.type) {
+                case LoopConstraintType::Connect: kind = nk::LoopConstraintKind::Connect; break;
+                case LoopConstraintType::DistanceRod: kind = nk::LoopConstraintKind::DistanceRod; break;
+                case LoopConstraintType::Revolute: kind = nk::LoopConstraintKind::Revolute; break;
+                case LoopConstraintType::Weld: kind = nk::LoopConstraintKind::Weld; break;
+                default:
+                    throw std::runtime_error("CookToModel: unsupported loop constraint type");
+            }
+            if (!finite_xform(lc.frame_a) || !finite_xform(lc.frame_b) ||
+                !finite_vec3(lc.axis_a) || !finite_vec3(lc.axis_b) ||
+                !std::isfinite(lc.rest_length) ||
+                !std::isfinite(lc.torquescale) || !(lc.torquescale > 0.0f) ||
+                !std::isfinite(lc.regularization) || lc.regularization < 0.0f ||
+                !std::isfinite(lc.reference.solref[0]) || !std::isfinite(lc.reference.solref[1])) {
+                throw std::runtime_error("CookToModel: invalid loop constraint parameter");
+            }
+            for (float v : lc.reference.solimp) {
+                if (!std::isfinite(v))
+                    throw std::runtime_error("CookToModel: non-finite loop constraint solimp");
+            }
+            math::Vec3 axis_a = lc.axis_a;
+            math::Vec3 axis_b = lc.axis_b;
+            if (kind == nk::LoopConstraintKind::Revolute) {
+                const float len_a = axis_a.Length();
+                const float len_b = axis_b.Length();
+                if (!(len_a > 1.0e-6f) || !(len_b > 1.0e-6f))
+                    throw std::runtime_error("CookToModel: revolute loop axis must be nonzero");
+                axis_a = axis_a * (1.0f / len_a);
+                axis_b = axis_b * (1.0f / len_b);
+            } else {
+                const float len_a = axis_a.Length();
+                const float len_b = axis_b.Length();
+                axis_a = len_a > 1.0e-6f ? (axis_a * (1.0f / len_a)) : math::Vec3{1.0f, 0.0f, 0.0f};
+                axis_b = len_b > 1.0e-6f ? (axis_b * (1.0f / len_b)) : math::Vec3{1.0f, 0.0f, 0.0f};
+            }
+
+            ResolvedSide sa = resolve_side(lc.body_a, lc.frame_a, axis_a);
+            ResolvedSide sb = resolve_side(lc.body_b, lc.frame_b, axis_b);
+            if (lc.active) {
+                if (sa.kind == nk::kNkSideStatic && sb.kind == nk::kNkSideStatic)
+                    throw std::runtime_error("CookToModel: active loop constraint joins two static sides");
+                if (sa.kind == sb.kind && sa.index == sb.index &&
+                    (sa.kind != nk::kNkSideArtic || sa.artic == sb.artic))
+                    throw std::runtime_error("CookToModel: active loop constraint self-attaches a body");
+            }
+            if ((sa.kind == nk::kNkSideStatic && sb.kind != nk::kNkSideStatic) ||
+                (sa.kind == nk::kNkSideRigid && sb.kind == nk::kNkSideArtic)) {
+                std::swap(sa, sb);
+            }
+
+            nk::LoopConstraintDesc desc{};
+            desc.side_a_kind = sa.kind;
+            desc.side_a_index = sa.index;
+            desc.side_a_artic = sa.artic;
+            desc.side_b_kind = sb.kind;
+            desc.side_b_index = sb.index;
+            desc.side_b_artic = sb.artic;
+            if (sa.kind == nk::kNkSideArtic && sb.kind == nk::kNkSideArtic &&
+                sa.artic == sb.artic) {
+                desc.lca_local_link = compute_lca(sa.artic, sa.index, sb.index);
+            }
+            desc.type = static_cast<uint8_t>(kind);
+            desc.row_count = static_cast<uint8_t>(nk::LoopConstraintRowCount(kind));
+            desc.law_source = static_cast<uint8_t>(lc.law_source);
+            desc.flags = lc.active ? nk::loop_flags::kActive : 0u;
+            desc.frame_a = sa.frame;
+            desc.frame_b = sb.frame;
+            desc.axis_a = sa.axis;
+            desc.axis_b = sb.axis;
+            if (kind == nk::LoopConstraintKind::DistanceRod) {
+                desc.rest_length = lc.rest_length < 0.0f
+                    ? (sa.world_frame.position - sb.world_frame.position).Length()
+                    : lc.rest_length;
+            }
+            desc.torquescale = lc.torquescale;
+            desc.regularization = lc.regularization;
+            desc.solref[0] = lc.reference.solref[0];
+            desc.solref[1] = lc.reference.solref[1];
+            for (uint32_t k = 0u; k < 5u; ++k) desc.solimp[k] = lc.reference.solimp[k];
+            entries.push_back(CookedLoopEntry{desc, i});
+        }
+
+        std::sort(entries.begin(), entries.end(),
+                  [](const CookedLoopEntry& x, const CookedLoopEntry& y) {
+                      return std::tie(x.desc.side_a_kind, x.desc.side_a_artic, x.desc.side_a_index,
+                                      x.desc.side_b_kind, x.desc.side_b_artic, x.desc.side_b_index,
+                                      x.desc.type, x.original_index) <
+                             std::tie(y.desc.side_a_kind, y.desc.side_a_artic, y.desc.side_a_index,
+                                      y.desc.side_b_kind, y.desc.side_b_artic, y.desc.side_b_index,
+                                      y.desc.type, y.original_index);
+                  });
+
+        uint64_t total_loop_rows = 0u;
+        model.loop_constraints.clear();
+        model.loop_constraints.reserve(entries.size());
+        for (auto& entry : entries) {
+            if (total_loop_rows + entry.desc.row_count > 0xFFFFFFFFull)
+                throw std::runtime_error("CookToModel: bilateral loop rows overflow u32");
+            entry.desc.row_offset = static_cast<uint32_t>(total_loop_rows);
+            total_loop_rows += entry.desc.row_count;
+            model.loop_constraints.push_back(entry.desc);
+        }
+        cap.bilateral_loop_count_per_env = static_cast<uint32_t>(model.loop_constraints.size());
+        cap.bilateral_loop_rows_per_env = static_cast<uint32_t>(total_loop_rows);
+    }
+
     if (!enable_contacts) {
         model.feet.clear();
         cap.max_contacts_per_env = 0u;
@@ -743,6 +945,17 @@ CookToModelResult CookSceneRigid(const SceneIR& scene, int env_count,
             }
             model.excluded_pairs.push_back(
                 (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi));
+        }
+        // Exclude direct joint-type loop partners from colliding at the closure hinge.
+        for (const LoopConstraintRecord& lc : scene.LoopConstraints()) {
+            if (!lc.active || lc.type == LoopConstraintType::DistanceRod) continue;
+            if (lc.body_a < cap.bodies_per_env && lc.body_b < cap.bodies_per_env &&
+                lc.body_a != lc.body_b) {
+                const uint32_t lo = std::min(lc.body_a, lc.body_b);
+                const uint32_t hi = std::max(lc.body_a, lc.body_b);
+                model.excluded_pairs.push_back(
+                    (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi));
+            }
         }
         // Exclude static-static pairs so set dressing never consumes candidate slots.
         for (uint32_t i = 0; i + 1u < cap.bodies_per_env; ++i) {

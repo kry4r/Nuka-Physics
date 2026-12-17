@@ -773,6 +773,7 @@ if(CMAKE_CUDA_COMPILER)
     add_library(nuka_phi2_cuda_assembly OBJECT
         phi/backend_cuda/assembly/assemble_contacts.cu
         phi/backend_cuda/assembly/assemble_joints.cu
+        phi/backend_cuda/assembly/assemble_loops.cu
         phi/backend_cuda/assembly/assemble_warmstart.cu
     )
     add_library(nuka_phi2_cuda_solver OBJECT

@@ -25,7 +25,7 @@ enum class EnergyColumn : uint32_t {
 
 // Per-row ledger terms of the solved stage, one record per row slot.
 enum class EnergyRowTerm : uint32_t { Kind, Impulse, Work, Storage, Rate, Conservative, Response, Compliance, Count };
-enum class EnergyRowKind : uint32_t { None, Limit, Normal, PyramidEdge, Friction, Drive, Material, Other };
+enum class EnergyRowKind : uint32_t { None, Limit, Normal, PyramidEdge, Friction, Drive, Material, Bilateral, Other };
 
 inline constexpr uint32_t kEnergyColumnCount = static_cast<uint32_t>(EnergyColumn::Count);
 inline constexpr uint32_t kEnergyRowTermCount = static_cast<uint32_t>(EnergyRowTerm::Count);

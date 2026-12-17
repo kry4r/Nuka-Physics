@@ -38,6 +38,8 @@ Status LaunchPackQdotFlat(const ModelView& model, const DataView& data,
                           uint32_t max_dof, float* out_qdot_flat, cudaStream_t stream);
 Status LaunchEmitJointRows(const ModelView& model, const DataView& data,
                            const AssembleRowsParams& p, cudaStream_t stream);
+Status LaunchEmitLoopRows(const ModelView& model, const DataView& data,
+                          const AssembleRowsParams& p, cudaStream_t stream);
 Status LaunchFoldMimicJacobians(const DataView& data, uint32_t total_rows,
                                 uint32_t max_dof, cudaStream_t stream);
 
