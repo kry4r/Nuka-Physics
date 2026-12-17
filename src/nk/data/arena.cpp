@@ -1,13 +1,12 @@
-// ---------------------------------------------------------------------------
-// nk::Arena implementation (plan §3.3).
-// ---------------------------------------------------------------------------
+// Data-owned persistent and scratch device arenas.
 
 #include "nk/data/arena.hpp"
 
 #include <utility>
 
 #include "core/checked_size.hpp"
-#include "nk/model/model.hpp"   // ModelCapacities
+#include "nk/data/scratch_planner.hpp"
+#include "nk/model/model.hpp"
 
 namespace nuka::nk {
 
@@ -47,6 +46,14 @@ std::vector<Arena::Segment> Arena::ComputeSegments(const ModelCapacities& caps,
         arena_bytes[a] = AlignUp(cursor[a]);
     }
     return segs;
+}
+
+std::vector<Arena::Segment> Arena::ComputeSegments(const ModelCapacities& caps,
+                                                   const phi::OpCall* calls,
+                                                   int call_count,
+                                                   bool allow_aliasing,
+                                                   uint64_t arena_bytes[kArenaCount]) {
+    return PlanScratchSegments(caps, calls, call_count, allow_aliasing, arena_bytes);
 }
 
 phi::Status Arena::Allocate(phi::BufferType* bt, const ModelCapacities& caps) {

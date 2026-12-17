@@ -1,19 +1,5 @@
 #pragma once
-// ---------------------------------------------------------------------------
-// nk CookToModel — SceneIR -> {nk::Model, SceneMap} (the design /).
-//
-// Drives the EXISTING cook (scene::CookScene for the heavy lifting: V-HACD /
-// SDF / filters; runtime::articulation::CookArticulations for the kinematic
-// tree) and TRANSCRIBES the resulting CookedBlob + articulation topology into
-// the nk::Model field tables. The env template is replicated env_count times
-// (env-major). The physics-material bucket table is built from the cooked
-// per-shape friction/contact params. SceneMap binds each entity to its cooked
-// rows (record order == row order for bodies/joints; shapes expand by V-HACD
-// pieces — see the .cpp for the mapping choice).
-//
-// PURE C++ — zero CUDA tokens. (The Model's device upload happens later, in
-// nk::World; CookToModel only fills host tables.)
-// ---------------------------------------------------------------------------
+// Host scene-to-model cooking entry points converting SceneIR to nk::Model and SceneMap.
 
 #include "math/vec3.hpp"
 #include "nk/model/model.hpp"
@@ -36,9 +22,7 @@ namespace nuka::scene::cook {
 struct CookToModelResult {
     nk::Model model;
     SceneMap  scene_map;
-    // The baked terrain grid when the scene carried a TerrainRecord (empty/invalid
-    // otherwise). Retained so obs/spawn/render sample the SAME grid the cook staged
-    // for contact (SampleHeightFieldZ). IsValid(terrain) == false for a terrain-free scene.
+    // Baked terrain grid when the scene carries a TerrainRecord (invalid otherwise).
     ::nuka::terrain::HeightField terrain;
     // The cooked tables this model was transcribed from, for host-side mirrors.
     std::shared_ptr<const CookedBlob> blob;
@@ -48,25 +32,11 @@ struct CookToModelResult {
 // EntityId<->row SceneMap. env_count must be >= 1 (clamped to 1 if 0).
 CookToModelResult CookToModel(const SceneIR& scene, int env_count);
 
-// B1 (general contact pipeline (PairDriven)): cook options. contact_family selects the
-// stepped contact path. : the legacy FusedFoot runtime is DELETED, so the cook
-// always routes the GENERAL LBVH -> cvx narrowphase -> mixed-island solve path —
-// PairDriven is now the DEFAULT. The cook resizes the per-env row budget for the
-// general per-candidate-slot row layout and sets model.contact_family = PairDriven
-// (so the pipeline routes the general assembly/solve). H1 grasp keeps UnionCsr
-// (union_cook). Cross-env filtering is left ON for PairDriven multi-dog-in-one-env
-// (intra-env collidables collide). The FusedFoot enum value is retained (dead)
-// until the enum collapse.
+// Contact family selector; general pair-driven contact is the default production path.
 enum class CookContactFamily { FusedFoot, PairDriven };
 struct CookToModelOptions {
     CookContactFamily contact_family = CookContactFamily::PairDriven;
-    // enable_contacts == false cooks a CONTACTS-OFF world: the per-env contact /
-    // candidate-slot budget is zeroed (max_contacts_per_env == max_rows_per_env ==
-    // 0) so the pipeline emits NO broadphase/narrowphase/solve ops -- the world is
-    // pure articulation + rigid dynamics. This is the general-path equivalent of the
-    // legacy single-env `enable_contacts == false` (the dynamics oracle): a fixed-
-    // base / free-space scene with nothing to collide. The cooked shape_table /
-    // link_geom rows stay sized consistently (just never read). Default true.
+    // Disabling contacts zeroes per-env contact and row budgets for dynamics-only worlds.
     bool enable_contacts = true;
     // Produce optional visual distance fields without binding them to colliders.
     bool bake_link_sdf = false;
@@ -74,28 +44,13 @@ struct CookToModelOptions {
 CookToModelResult CookToModel(const SceneIR& scene, int env_count,
                               const CookToModelOptions& options);
 
-// ---------------------------------------------------------------------------
-// The ONE cook-time heightfield bake. Copies a HeightField's normalized [0,1]
-// grid into model.heightfield_heights, derives the HeightfieldData device locator
-// from its placement, and registers a STATIC heightfield collidable (a body_init
-// row with inv_mass==0 + body_id==-1 in shape_table) so the field enters the LBVH
-// as one big leaf and any overlapping body yields a (body, heightfield) candidate
-// pair routed to the per-cell TRIANGLE_PRISM midphase. The same grid drives obs
-// (the bilinear sampler) and render, so they agree by construction. Returns the
-// heightfield collidable's body row. Sets model.capacities.max_heightfield_cells.
-// The grid must be square-celled (cell_x == cell_y); a non-square grid returns ~0u
-// (a build error, not a silent reinterpretation -- the device locator is one cell).
+// Bakes a square-celled HeightField into model.heightfield_heights as a static
+// collidable row, returning its body row or ~0u if invalid.
 uint32_t CookHeightfieldGrid(nk::Model& model,
                              const ::nuka::terrain::HeightField& hf);
 
-// Bake a HeightField into the model as the static terrain collidable AND recompute
-// the contact budget -- the ONE terrain bake both the editor cook (from a SceneIR
-// TerrainRecord) and the c_abi built-scene path (from a nuka_world_desc terrain) call
-// so terrain enters the model through identical code. Seeds the heightfield collidable
-// at `orig_bodies` (overwriting the static ground-plane shape row appended there, so
-// the collidable count is unchanged), then sets bodies_per_env / max_bodies_total /
-// the per-candidate-slot row budget by the SAME (dynamic+1 static)*4 rule the body cook
-// uses, and grows the body<->particle reserve. Returns the heightfield collidable's body row.
+// Bakes a HeightField as the static terrain collidable at orig_bodies and
+// recomputes the model's rigid and particle contact budgets.
 uint32_t CookTerrainIntoModel(nk::Model& model,
                               const ::nuka::terrain::HeightField& hf,
                               uint32_t orig_bodies);
@@ -107,10 +62,7 @@ void GrowContactBudgetForParticles(nk::ModelCapacities& cap, uint32_t rigid_base
 
 void SetOgcContactCapacity(nk::Model& model, uint32_t capacity);
 
-// ---------------------------------------------------------------------------
-// Particle cook: stage vertex-block cloth/cable or MLS-MPM material points into the
-// nk::Model particle block. The cook layer is pure C++ and takes the cookers' POD products.
-// ---------------------------------------------------------------------------
+// Stages vertex-block or MLS-MPM particle media into nk::Model.
 
 // A surface's contact thickness and friction bound those of its vertices.
 struct CookParticleSurface {
@@ -188,9 +140,7 @@ struct MpmCookInput {
     bool       implicit_stress = false;
 };
 
-// Stage an MLS-MPM bulk-soft body into the Model (single-env template; F=identity,
-// C=0, vol0 from the lattice). Sets ParticleMode::Mpm + the grid/material caps;
-// reuses the SAME particle-slot reserve as CookVbdParticles (coupling one-path).
+// Stages an MLS-MPM continuum into model.particles and updates contact budgets.
 void CookMpmParticles(nk::Model& model, uint32_t env_count,
                       const MpmCookInput& in);
 
@@ -203,56 +153,39 @@ void ValidateMedia(const std::vector<MediaRecord>& media);
 void CookMpmVbd(nk::Model& model, uint32_t env_count, const MpmCookInput& mpm,
                  const VbdCookInput& soft, float contact_d_min = 0.0f);
 
-// ---------------------------------------------------------------------------
-// Media records -> particle cook. The per-medium builders read a scene
-// MediaRecord and reuse the SAME topology/lattice cookers
-// (soft::BuildClothVertexBlocks / import::cooker::CookParticleBox) -- never
-// reimplemented. The dispatch concatenates vertex-block media into the soft slice and
-// MLS-MPM media onto one grid, composing them with CookMpmVbd when both are present.
-// ---------------------------------------------------------------------------
+// Builders converting scene MediaRecord items into VBD and MLS-MPM cook inputs.
 
-// Whether a medium solves as vertex blocks (cloth and cable); these end the soft slice.
+// Whether a medium solves as vertex blocks (cloth, tet VBD, or cable).
 bool IsVertexBlockMedium(const MediaRecord& media);
 
-// Build the soft-slice input of a cloth MediaRecord: a baked mesh or a flat (nx x ny)
-// lattice, lumped area masses, and StVK membrane plus hinge vertex blocks from
-// soft::BuildClothVertexBlocks. Empty when the geometry is absent.
+// Builds vertex-block cloth input from a baked mesh or flat (nx x ny) grid.
 VbdCookInput BuildClothVertexBlockInput(const MediaRecord& media);
 
-// Tetrahedral stable Neo-Hookean elements, preserving separate rest and initial states.
+// Builds tetrahedral stable Neo-Hookean vertex blocks with rest and initial state.
 VbdCookInput BuildTetVertexBlockInput(const MediaRecord& media);
 
-// Build the soft-slice input of a cable MediaRecord: segments+1 vertex blocks from
-// start to end joined by axial springs and segment bends, the pinned endpoint(s)
-// kinematic, and an optional slab whose 8 corners form a 28-spring lattice welded to
-// the loaded end by 4 springs. Empty when segments < 1 or radius <= 0.
+// Builds cable chain and optional welded slab vertex blocks from a MediaRecord.
 VbdCookInput BuildCableVertexBlockInput(const MediaRecord& media);
 
-// Build the MLS-MPM cook input for a tet-soft / fluid MediaRecord: particles sampled
-// from the geometry (sphere lattice / CookParticleBox), material + grid from MediaMpmMaterial.
+// Builds an MLS-MPM cook input for a single soft-tet, fluid, or granular medium.
 MpmCookInput BuildMpmInput(const MediaRecord& media);
 
-// Concatenate MPM media and material tables onto one grid with matching spacing and floor.
+// Concatenates MLS-MPM media onto a single shared grid with matching spacing.
 MpmCookInput BuildMpmInput(const std::vector<MediaRecord>& media);
 
-// The cloth lattice render-surface triangle list (two triangles per quad, the SAME
-// row-major winding BuildClothVertexBlockInput meshes the elements with). Empty when the
-// grid extent is absent. Indexes the [0, nx*ny) cloth particles (laid out first).
+// Returns row-major cloth surface triangles matching BuildClothVertexBlockInput.
 std::vector<uint32_t> BuildClothSurfaceTriangles(const MediaRecord& media);
 
-// Fixed, density and grain surfaces reference the same particle order as CookSceneMedia.
+// Builds render surfaces referencing the same particle order as CookSceneMedia.
 std::vector<MediaRenderSurface> BuildSceneMediaRenderSurfaces(
     const std::vector<MediaRecord>& media);
 
-// Dispatch a validated media list onto an ALREADY-cooked Model: vertex-block media through
-// CookVbdParticles, MLS-MPM media through CookMpmParticles, both through CookMpmVbd.
+// Dispatches a validated media list onto an already-cooked model.
 void CookSceneMedia(nk::Model& model, uint32_t env_count,
                     const std::vector<MediaRecord>& media,
                     float particle_contact_radius = 0.0f);
 
-// Orchestrator: the rigid/articulation CookToModel followed by the media-list
-// dispatch over the SAME SceneIR (ONE path). A media-free scene is byte-identical to
-// CookToModel; a scene carrying cloth/fluid media cooks them onto the rigid Model.
+// Cooks rigid/articulated state followed by media dispatch over the same SceneIR.
 CookToModelResult CookSceneToModel(const SceneIR& scene, int env_count,
                                    const CookToModelOptions& options);
 
