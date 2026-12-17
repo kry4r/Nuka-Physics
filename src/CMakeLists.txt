@@ -49,6 +49,7 @@ add_library(nuka_cooker STATIC
     import/cooker/sparse_sdf_cooker.cpp
     import/cooker/sdf_bake_backend.cpp
     import/cooker/particle_volume_cooker.cpp
+    collision/sdf/fine_sdf_baker.cpp
     runtime/soft/cloth_topology.cpp
     runtime/soft/tetmesh_topology.cpp
 )
@@ -768,6 +769,7 @@ if(CMAKE_CUDA_COMPILER)
         phi/backend_cuda/collision/narrowphase_prims.cu
         phi/backend_cuda/collision/narrowphase_heightfield.cu
         phi/backend_cuda/collision/narrowphase_sdf.cu
+        phi/backend_cuda/collision/narrowphase_fine_sdf.cu
         phi/backend_cuda/collision/narrowphase_body_particle.cu
         phi/backend_cuda/collision/ogc_detect.cu
     )

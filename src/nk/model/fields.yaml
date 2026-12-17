@@ -923,3 +923,15 @@ fields:
   - {name: tendon_jacobian_a, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count*dofs_per_env", arena: scratch, owner: data}
   - {name: tendon_jacobian_b, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count*dofs_per_env", arena: scratch, owner: data}
   - {name: tendon_rigid_j, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count*12", arena: scratch, owner: data}
+  # --- Fine SDF Sparse Bricks ---
+  - {name: fsdf_headers,          dtype: u32, per: scalar, count: "max_fsdf_grids*16",          arena: persistent, owner: model}
+  - {name: fsdf_aux_headers,      dtype: u32, per: scalar, count: "max_fsdf_grids*12",          arena: persistent, owner: model}
+  - {name: fsdf_coarse_cells,     dtype: u32, per: scalar, count: "max_fsdf_coarse_cells",      arena: persistent, owner: model}
+  - {name: fsdf_coarse_phi,       dtype: i16, per: scalar, count: "max_fsdf_coarse_phi",        arena: persistent, owner: model}
+  - {name: fsdf_brick_bounds,     dtype: u32, per: scalar, count: "max_fsdf_bricks",            arena: persistent, owner: model}
+  - {name: fsdf_occupancy_l1,     dtype: u64, per: scalar, count: "max_fsdf_occ_l1_words",      arena: persistent, owner: model}
+  - {name: fsdf_occupancy_l0,     dtype: u64, per: scalar, count: "max_fsdf_occ_l0_words",      arena: persistent, owner: model}
+  - {name: fsdf_bricks,           dtype: i16, per: scalar, count: "max_fsdf_bricks*512",        arena: persistent, owner: model}
+  - {name: sdf_active_pairs,      dtype: u32, per: scalar, count: "max_sdf_active_pairs",       arena: scratch,    owner: data}
+  - {name: sdf_pair_offsets,      dtype: u32, per: scalar, count: "env_count_plus_one",         arena: scratch,    owner: data}
+  - {name: sdf_pair_scan_scratch, dtype: u8,  per: scalar, count: "sdf_pair_scan_scratch_bytes", arena: scratch,   owner: data}

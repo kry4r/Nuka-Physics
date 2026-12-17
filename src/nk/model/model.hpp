@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "collision/sdf/fine_sdf_types.hpp"
 #include "math/transform.hpp"
 #include "math/vec3.hpp"
 #include "nk/contact/contact_profile.hpp"
@@ -123,6 +124,14 @@ struct ModelCapacities {
     uint32_t max_samp_points      = 0;  // SDF sampling-point pool size.
     uint32_t max_sdf_grids        = 0;  // cooked sparse-SDF grid count.
     uint32_t max_sdf_cells        = 0;  // total cooked narrow-band SDF cells.
+    uint32_t max_fsdf_grids       = 0u;
+    uint32_t max_fsdf_coarse_cells = 0u;
+    uint32_t max_fsdf_coarse_phi  = 0u;
+    uint32_t max_fsdf_bricks      = 0u;
+    uint32_t max_fsdf_occ_l1_words = 0u;
+    uint32_t max_fsdf_occ_l0_words = 0u;
+    uint32_t max_sdf_active_pairs = 0u;
+    uint64_t sdf_pair_scan_scratch_bytes = 0u;
 
     // Byte size of the pair_sort_scratch field (the LbvhQueryPairs canonicalizing
     // radix sort over the rigid slot capacity; sized at World construct,
@@ -575,6 +584,16 @@ public:
     std::vector<uint64_t>    sdf_cell_keys;       // flat ASCENDING per-grid.
     std::vector<float>       sdf_cell_values;     // flat signed distances.
     std::vector<math::Vec3>  sdf_cell_gradients;  // flat gradients.
+
+    // Prototype-shared sparse narrow-band Fine-SDF tables uploaded into fsdf_* fields.
+    std::vector<collision::sdf::FineSdfHeader>      fsdf_headers;
+    std::vector<collision::sdf::FineSdfAuxHeader>   fsdf_aux_headers;
+    std::vector<uint32_t>                           fsdf_coarse_cells;
+    std::vector<int16_t>                            fsdf_coarse_phi;
+    std::vector<collision::sdf::FineSdfBrickBounds> fsdf_brick_bounds;
+    std::vector<uint64_t>                           fsdf_occupancy_l1;
+    std::vector<uint64_t>                           fsdf_occupancy_l0;
+    std::vector<int16_t>                            fsdf_bricks;
 
     // R3 (general contact pipeline Phase 0): the shape->body inverse tables (the
     // S5 assembly-seam input). TEMPLATE-local, length == bodies_per_env when

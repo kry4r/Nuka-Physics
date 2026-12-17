@@ -2,6 +2,8 @@
 
 #include "collision/mesh_surface.hpp"
 #include "collision/primitive_surface.hpp"
+#include "collision/sdf/fine_sdf_types.hpp"
+#include "phi/backend_cuda/collision/fine_sdf_query.cuh"
 #include "phi/backend_cuda/collision/prims_types.cuh"
 #include "runtime/sdf/sparse_sdf_query.cuh"
 
@@ -18,25 +20,37 @@ struct SurfaceQueryView {
     const math::Vec3* sdf_grads = nullptr;
     uint32_t sdf_grid_count = 0u;
     uint32_t sdf_cell_total = 0u;
+    FineSdfTableView fine_sdf{};
 };
 
 inline SurfaceQueryView MakeSurfaceQueryView(const ModelView& model, uint32_t shape_count,
-    collision::MeshGeometryCounts mesh_counts, uint32_t sdf_grid_count, uint32_t sdf_cell_total) {
+    collision::MeshGeometryCounts mesh_counts, uint32_t sdf_grid_count, uint32_t sdf_cell_total,
+    uint32_t fsdf_grid_count = 0u, uint32_t fsdf_coarse_cell_total = 0u,
+    uint32_t fsdf_coarse_phi_total = 0u, uint32_t fsdf_brick_total = 0u,
+    uint32_t fsdf_occ_l1_total = 0u, uint32_t fsdf_occ_l0_total = 0u) {
     return {{model.hull_verts, model.mesh_triangles, model.mesh_bvh_nodes, mesh_counts},
         model.mesh_surface_info, shape_count, model.sdf_headers, model.sdf_cell_count,
         model.sdf_cell_keys, model.sdf_cell_values, model.sdf_cell_gradients,
-        sdf_grid_count, sdf_cell_total};
+        sdf_grid_count, sdf_cell_total,
+        MakeFineSdfTableView(model, fsdf_grid_count, fsdf_coarse_cell_total,
+                             fsdf_coarse_phi_total, fsdf_brick_total,
+                             fsdf_occ_l1_total, fsdf_occ_l0_total)};
 }
 
 inline bool SurfaceQueryStorageValid(const SurfaceQueryView& view) {
     return (view.mesh.counts.triangles == 0u ||
             (view.mesh.vertices && view.mesh.triangles && view.mesh.nodes && view.mesh_info)) &&
            (view.sdf_grid_count == 0u || (view.sdf_headers && view.sdf_cell_count &&
-            view.sdf_keys && view.sdf_values && view.sdf_grads));
+            view.sdf_keys && view.sdf_values && view.sdf_grads)) &&
+           FineSdfTableStorageValid(view.fine_sdf);
 }
 
 __device__ inline bool HasCollidableSurface(
     const SurfaceQueryView& view, uint32_t body, const PrimShapeDev& shape) {
+    if (view.fine_sdf.grid_count > 0u && collision::sdf::FineSdfIsHandle(shape.sdf_grid) &&
+        collision::sdf::FineSdfUnpackHandle(shape.sdf_grid) < view.fine_sdf.grid_count) {
+        return true;
+    }
     if (shape.kind <= collision::kShapePlane || shape.kind == collision::kShapeCylinder) return true;
     if (shape.kind != collision::kShapeConvexHull && shape.kind != collision::kShapeSdfMesh)
         return false;
@@ -45,12 +59,15 @@ __device__ inline bool HasCollidableSurface(
     return shape.sdf_grid < view.sdf_grid_count;
 }
 
-// The authored mesh supplies exact geometry; explicit SDF-only shapes use their field.
+// Fine-SDF handles take priority when bound; other shapes use exact mesh or legacy SDF.
 __device__ inline collision::MeshSurfacePoint QueryCollidableSurface(
     const SurfaceQueryView& view, uint32_t body, const PrimShapeDev& shape,
     math::Vec3 position, float max_distance) {
     collision::MeshSurfacePoint result;
     if (body >= view.shape_count) return result;
+    if (view.fine_sdf.grid_count > 0u && collision::sdf::FineSdfIsHandle(shape.sdf_grid)) {
+        return QueryFineSdfSurface(view.fine_sdf, shape.sdf_grid, position);
+    }
     if (shape.kind <= collision::kShapePlane || shape.kind == collision::kShapeCylinder) {
         const auto primitive = collision::QueryPrimitiveSurface(shape.kind,
             {shape.params[0], shape.params[1], shape.params[2]}, position);

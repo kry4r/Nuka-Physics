@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "collision/sdf/fine_sdf_types.hpp"
 #include "collision/shape_kind.hpp"
 #include "import/cooker/mesh_surface_cooker.hpp"
 #include "nk/model/contact_capacity.hpp"
@@ -243,8 +244,13 @@ void BindShapeMesh(const CookedBlob& blob, const nk::ModelShape& shape,
     row.params[1] = binding.extents.x;
     row.params[2] = binding.extents.y;
     row.params[3] = binding.extents.z;
-    if (piece < blob.sdfs.piece_sdf_indices.size())
+    if (piece < blob.fine_sdfs.piece_fine_sdf_indices.size() &&
+        blob.fine_sdfs.piece_fine_sdf_indices[piece] != kNoSdf) {
+        row.sdf_grid = collision::sdf::FineSdfPackHandle(
+            blob.fine_sdfs.piece_fine_sdf_indices[piece]);
+    } else if (piece < blob.sdfs.piece_sdf_indices.size()) {
         row.sdf_grid = blob.sdfs.piece_sdf_indices[piece];
+    }
 }
 
 void StageCookedSdfs(const CookedBlob& blob, nk::Model& model) {
@@ -275,6 +281,37 @@ void StageCookedSdfs(const CookedBlob& blob, nk::Model& model) {
     cap.max_samp_points = static_cast<uint32_t>(model.samp_points.size() / 3u);
     cap.max_sdf_grids = static_cast<uint32_t>(model.sdf_grids.size());
     cap.max_sdf_cells = static_cast<uint32_t>(model.sdf_cell_keys.size());
+
+    // Bind visual-link SDFs onto bodies without a piece-level SDF handle.
+    for (uint32_t b = 0u; b < model.shape_table_rows.size(); ++b) {
+        if (model.shape_table_rows[b].sdf_grid != ~0u) continue;
+        if (b < blob.fine_sdfs.body_fine_sdf_indices.size() &&
+            blob.fine_sdfs.body_fine_sdf_indices[b] != kNoSdf) {
+            model.shape_table_rows[b].sdf_grid = collision::sdf::FineSdfPackHandle(
+                blob.fine_sdfs.body_fine_sdf_indices[b]);
+        } else if (b < blob.sdfs.body_sdf_indices.size() &&
+                   blob.sdfs.body_sdf_indices[b] != kNoSdf) {
+            model.shape_table_rows[b].sdf_grid = blob.sdfs.body_sdf_indices[b];
+        }
+    }
+
+    const CookedFineSdfTable& fsdf = blob.fine_sdfs;
+    if (fsdf.Count() > 0u) {
+        model.fsdf_headers = fsdf.headers;
+        model.fsdf_aux_headers = fsdf.aux_headers;
+        model.fsdf_coarse_cells = fsdf.coarse_cells;
+        model.fsdf_coarse_phi = fsdf.coarse_phi;
+        model.fsdf_brick_bounds = fsdf.brick_bounds;
+        model.fsdf_occupancy_l1 = fsdf.occupancy_l1;
+        model.fsdf_occupancy_l0 = fsdf.occupancy_l0;
+        model.fsdf_bricks = fsdf.bricks;
+    }
+    cap.max_fsdf_grids = static_cast<uint32_t>(model.fsdf_headers.size());
+    cap.max_fsdf_coarse_cells = static_cast<uint32_t>(model.fsdf_coarse_cells.size());
+    cap.max_fsdf_coarse_phi = static_cast<uint32_t>(model.fsdf_coarse_phi.size());
+    cap.max_fsdf_bricks = static_cast<uint32_t>(model.fsdf_brick_bounds.size());
+    cap.max_fsdf_occ_l1_words = static_cast<uint32_t>(model.fsdf_occupancy_l1.size());
+    cap.max_fsdf_occ_l0_words = static_cast<uint32_t>(model.fsdf_occupancy_l0.size());
 }
 
 void PopulateMeshSourcesAndOgc(nk::Model& model, bool enable_contacts) {

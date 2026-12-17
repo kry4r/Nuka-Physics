@@ -150,6 +150,14 @@ struct ModelView {
     ::nuka::nk::TendonPathItem* tendon_path_items = nullptr;  // per:scalar arena:persistent owner:model count:tendon_path_items_count
     ::nuka::nk::TendonDesc* tendon_descs = nullptr;  // per:scalar arena:persistent owner:model count:spatial_tendons_per_env
     ::nuka::nk::TendonActuatorDesc* tendon_actuators = nullptr;  // per:scalar arena:persistent owner:model count:tendon_actuators_per_env
+    uint32_t* fsdf_headers = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_grids*16
+    uint32_t* fsdf_aux_headers = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_grids*12
+    uint32_t* fsdf_coarse_cells = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_coarse_cells
+    int16_t* fsdf_coarse_phi = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_coarse_phi
+    uint32_t* fsdf_brick_bounds = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_bricks
+    uint64_t* fsdf_occupancy_l1 = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_occ_l1_words
+    uint64_t* fsdf_occupancy_l0 = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_occ_l0_words
+    int16_t* fsdf_bricks = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_bricks*512
 };
 
 // Data-owned, mutable per-World state. Pointers index into the nk::Arena
@@ -514,6 +522,9 @@ struct DataView {
     float* tendon_jacobian_a = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env
     float* tendon_jacobian_b = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env
     float* tendon_rigid_j = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*12
+    uint32_t* sdf_active_pairs = nullptr;  // per:scalar arena:scratch owner:data count:max_sdf_active_pairs
+    uint32_t* sdf_pair_offsets = nullptr;  // per:scalar arena:scratch owner:data count:env_count_plus_one
+    uint8_t* sdf_pair_scan_scratch = nullptr;  // per:scalar arena:scratch owner:data count:sdf_pair_scan_scratch_bytes
 };
 
 } // namespace nuka::phi

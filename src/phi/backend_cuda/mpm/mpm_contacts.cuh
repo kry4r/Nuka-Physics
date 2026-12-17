@@ -118,6 +118,26 @@ __device__ inline bool OutsideBodyBounds(const nkops::SurfaceQueryView& surfaces
         case collision::kShapeBox: half = {r, h, shape.params[2]}; break;
         case collision::kShapeConvexHull:
         case collision::kShapeSdfMesh: {
+            if (surfaces.fine_sdf.grid_count > 0u &&
+                collision::sdf::FineSdfIsHandle(shape.sdf_grid)) {
+                collision::sdf::FineSdfGridView grid;
+                if (!nkops::LoadFineSdfGrid(surfaces.fine_sdf, shape.sdf_grid, grid)) return false;
+                const float sx = static_cast<float>(grid.header.brick_dims[0] *
+                                                    collision::sdf::kFineSdfBrickEdge) *
+                                 grid.header.voxel_size;
+                const float sy = static_cast<float>(grid.header.brick_dims[1] *
+                                                    collision::sdf::kFineSdfBrickEdge) *
+                                 grid.header.voxel_size;
+                const float sz = static_cast<float>(grid.header.brick_dims[2] *
+                                                    collision::sdf::kFineSdfBrickEdge) *
+                                 grid.header.voxel_size;
+                return local.x < grid.header.origin[0] - reach ||
+                       local.x > grid.header.origin[0] + sx + reach ||
+                       local.y < grid.header.origin[1] - reach ||
+                       local.y > grid.header.origin[1] + sy + reach ||
+                       local.z < grid.header.origin[2] - reach ||
+                       local.z > grid.header.origin[2] + sz + reach;
+            }
             if (surfaces.mesh.counts.triangles && surfaces.mesh_info &&
                 surfaces.mesh_info[body].triangle_count > 0u) {
                 const auto& info = surfaces.mesh_info[body];

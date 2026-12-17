@@ -16,6 +16,9 @@ inline constexpr uint32_t kFineSdfBrickEdge = 8u;
 inline constexpr uint32_t kFineSdfBrickVoxels =
     kFineSdfBrickEdge * kFineSdfBrickEdge * kFineSdfBrickEdge;
 inline constexpr uint32_t kFineSdfL1SuperblockEdge = 4u;
+inline constexpr uint32_t kFineSdfHandleFlag = 0x80000000u;
+inline constexpr uint32_t kFineSdfHeaderWords = 16u;
+inline constexpr uint32_t kFineSdfAuxHeaderWords = 12u;
 
 // Packed 32-bit Level-0 coarse cell descriptor bitfields.
 inline constexpr uint32_t kFineSdfEmptyBrickMask = 0x00FFFFFFu;
@@ -98,6 +101,22 @@ NUKA_SDF_HD inline constexpr uint64_t FineSdfCoarseCellCount(const FineSdfHeader
 NUKA_SDF_HD inline constexpr uint64_t FineSdfCoarseCornerCount(const FineSdfHeader& header) {
     return (uint64_t{header.brick_dims[0]} + 1u) * (uint64_t{header.brick_dims[1]} + 1u) *
            (uint64_t{header.brick_dims[2]} + 1u);
+}
+
+NUKA_SDF_HD inline constexpr uint32_t FineSdfPackHandle(uint32_t index) {
+    return kFineSdfHandleFlag | (index & ~kFineSdfHandleFlag);
+}
+
+NUKA_SDF_HD inline constexpr bool FineSdfIsHandle(uint32_t handle) {
+    return handle != ~0u && (handle & kFineSdfHandleFlag) != 0u;
+}
+
+NUKA_SDF_HD inline constexpr uint32_t FineSdfUnpackHandle(uint32_t handle) {
+    return handle & ~kFineSdfHandleFlag;
+}
+
+NUKA_SDF_HD inline constexpr uint64_t FineSdfBitWords(uint64_t bit_count) {
+    return (bit_count + 63u) >> 6u;
 }
 
 }  // namespace nuka::collision::sdf

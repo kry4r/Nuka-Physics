@@ -370,6 +370,9 @@ void BindDataPointer(phi::DataView& v, FieldId id, void* p) {
         case FieldId::LinkContactEnd: v.link_contact_end = static_cast<uint32_t*>(p); break;
         case FieldId::ContactIndexScratch: v.contact_index_scratch = static_cast<uint8_t*>(p); break;
         case FieldId::PairSampleChunks: v.pair_sample_chunks = static_cast<uint32_t*>(p); break;
+        case FieldId::SdfActivePairs: v.sdf_active_pairs = static_cast<uint32_t*>(p); break;
+        case FieldId::SdfPairOffsets: v.sdf_pair_offsets = static_cast<uint32_t*>(p); break;
+        case FieldId::SdfPairScanScratch: v.sdf_pair_scan_scratch = static_cast<uint8_t*>(p); break;
         case FieldId::CrbaScratch: v.crba_scratch = static_cast<uint32_t*>(p); break;
         case FieldId::ControlScratch: v.control_scratch = static_cast<uint32_t*>(p); break;
         case FieldId::BlockDescentScratch: v.block_descent_scratch = static_cast<uint32_t*>(p); break;

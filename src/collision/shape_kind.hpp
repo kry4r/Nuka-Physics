@@ -63,6 +63,11 @@ NUKA_COLLISION_HD inline MeshContactRoute RouteMeshContact(
     // Rounded primitives query the mesh surface without a tessellated source shape.
     if (kind_a == kShapeSphere || kind_a == kShapeCapsule ||
         kind_b == kShapeSphere || kind_b == kShapeCapsule) return MeshContactRoute::Sdf;
+    // Box and cylinder primitives against SDF-mode meshes route to continuous Fine-SDF contact.
+    if (!mesh_a && mesh_b && mode_b == 1u &&
+        (kind_a == kShapeBox || kind_a == kShapeCylinder)) return MeshContactRoute::Sdf;
+    if (!mesh_b && mesh_a && mode_a == 1u &&
+        (kind_b == kShapeBox || kind_b == kShapeCylinder)) return MeshContactRoute::Sdf;
     return MeshContactRoute::Ogc;
 }
 

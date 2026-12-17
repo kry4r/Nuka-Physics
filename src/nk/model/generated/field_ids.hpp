@@ -485,6 +485,17 @@ enum class FieldId : uint16_t {
     TendonJacobianA,  // tendon_jacobian_a (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env)
     TendonJacobianB,  // tendon_jacobian_b (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env)
     TendonRigidJ,  // tendon_rigid_j (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*12)
+    FsdfHeaders,  // fsdf_headers (per:scalar arena:persistent owner:model count:max_fsdf_grids*16)
+    FsdfAuxHeaders,  // fsdf_aux_headers (per:scalar arena:persistent owner:model count:max_fsdf_grids*12)
+    FsdfCoarseCells,  // fsdf_coarse_cells (per:scalar arena:persistent owner:model count:max_fsdf_coarse_cells)
+    FsdfCoarsePhi,  // fsdf_coarse_phi (per:scalar arena:persistent owner:model count:max_fsdf_coarse_phi)
+    FsdfBrickBounds,  // fsdf_brick_bounds (per:scalar arena:persistent owner:model count:max_fsdf_bricks)
+    FsdfOccupancyL1,  // fsdf_occupancy_l1 (per:scalar arena:persistent owner:model count:max_fsdf_occ_l1_words)
+    FsdfOccupancyL0,  // fsdf_occupancy_l0 (per:scalar arena:persistent owner:model count:max_fsdf_occ_l0_words)
+    FsdfBricks,  // fsdf_bricks (per:scalar arena:persistent owner:model count:max_fsdf_bricks*512)
+    SdfActivePairs,  // sdf_active_pairs (per:scalar arena:scratch owner:data count:max_sdf_active_pairs)
+    SdfPairOffsets,  // sdf_pair_offsets (per:scalar arena:scratch owner:data count:env_count_plus_one)
+    SdfPairScanScratch,  // sdf_pair_scan_scratch (per:scalar arena:scratch owner:data count:sdf_pair_scan_scratch_bytes)
     Count
 };
 
@@ -965,6 +976,17 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "tendon_jacobian_a",
     "tendon_jacobian_b",
     "tendon_rigid_j",
+    "fsdf_headers",
+    "fsdf_aux_headers",
+    "fsdf_coarse_cells",
+    "fsdf_coarse_phi",
+    "fsdf_brick_bounds",
+    "fsdf_occupancy_l1",
+    "fsdf_occupancy_l0",
+    "fsdf_bricks",
+    "sdf_active_pairs",
+    "sdf_pair_offsets",
+    "sdf_pair_scan_scratch",
 };
 inline constexpr const char* FieldName(FieldId id) {
     return static_cast<int>(id) < kFieldCount ? kFieldNames[static_cast<int>(id)] : "unknown";

@@ -290,6 +290,9 @@ __global__ void FlagPairSampleChunksKernel(const uint32_t* __restrict__ candidat
     if (bodies[0] >= bodies_per_env || bodies[1] >= bodies_per_env) return;
     const auto pair_a = LoadPrimShape(shape_table, bodies[0]);
     const auto pair_b = LoadPrimShape(shape_table, bodies[1]);
+    if (surfaces.fine_sdf.grid_count > 0u &&
+        (collision::sdf::FineSdfIsHandle(pair_a.sdf_grid) ||
+         collision::sdf::FineSdfIsHandle(pair_b.sdf_grid))) return;
     if (RouteMeshContact(pair_a.kind, pair_b.kind, mesh_contact_mode[bodies[0]],
                          mesh_contact_mode[bodies[1]]) != MeshContactRoute::Sdf) return;
     const uint32_t other = 1u - side;
@@ -371,6 +374,9 @@ __global__ void PairDrivenSdfKernel(const uint32_t* __restrict__ candidate_pairs
         return;
     }
     const PrimShapeDev shapes[2] = {LoadPrimShape(shape_table, a), LoadPrimShape(shape_table, b)};
+    if (surfaces.fine_sdf.grid_count > 0u &&
+        (collision::sdf::FineSdfIsHandle(shapes[0].sdf_grid) ||
+         collision::sdf::FineSdfIsHandle(shapes[1].sdf_grid))) return;
     if (RouteMeshContact(shapes[0].kind, shapes[1].kind, mesh_contact_mode[a],
                          mesh_contact_mode[b]) != MeshContactRoute::Sdf) return;
     const math::Transform poses[2] = {body_pose[env * bodies_per_env + a],
@@ -512,11 +518,14 @@ Status OpNarrowphaseSdf(const ModelView& model, const DataView& data,
         p->bodies_per_env == 0u) {
         return Status::Ok;
     }
-    const auto surfaces = MakeSurfaceQueryView(model, p->bodies_per_env, p->mesh_geometry,
-                                               p->sdf_grid_count, p->sdf_cell_total);
-    if (!model.samp_ranges || !model.shape_table || !model.mesh_contact_mode ||
-        !data.candidate_pairs || !data.body_pose ||
-        (p->sample_point_count > 0u && !model.samp_points) || !SurfaceQueryStorageValid(surfaces))
+    const auto surfaces = MakeSurfaceQueryView(
+        model, p->bodies_per_env, p->mesh_geometry, p->sdf_grid_count, p->sdf_cell_total,
+        p->fsdf_grid_count, p->fsdf_coarse_cell_total, p->fsdf_coarse_phi_total,
+        p->fsdf_brick_total, p->fsdf_occ_l1_total, p->fsdf_occ_l0_total);
+    if (!model.shape_table || !model.mesh_contact_mode || !data.candidate_pairs ||
+        !data.body_pose || (p->sample_point_count > 0u && (!model.samp_points || !model.samp_ranges)) ||
+        (p->fsdf_grid_count == 0u && !model.samp_ranges) ||
+        !SurfaceQueryStorageValid(surfaces))
         return Status::InvalidArgument;
     const uint32_t pair_slots = std::min(p->max_contacts_per_env, p->rigid_slot_cap);
     if (pair_slots == 0u) return Status::Ok;
@@ -526,6 +535,17 @@ Status OpNarrowphaseSdf(const ModelView& model, const DataView& data,
         !data.ucontact_depth || !data.ucontact_a || !data.ucontact_b ||
         !data.ucontact_a_kind || !data.ucontact_b_kind || !data.ucontact_gen ||
         !data.ucontact_id_pair || !data.ucontact_id_feature) return Status::InvalidArgument;
+    if (p->fsdf_grid_count > 0u) {
+        const Status fsdf_status =
+            LaunchPairDrivenFineSdf(model, data, *p, surfaces.fine_sdf, stream);
+        if (fsdf_status != Status::Ok) return fsdf_status;
+    }
+    const bool run_legacy = (p->fsdf_grid_count == 0u) ||
+                            (p->sdf_grid_count > 0u || p->sample_point_count > 0u ||
+                             p->mesh_geometry.triangles > 0u);
+    if (!run_legacy || !model.samp_ranges) {
+        return (cudaGetLastError() == cudaSuccess) ? Status::Ok : Status::Failed;
+    }
     const uint32_t blocks = p->env_count * pair_slots;
     const uint32_t chunk_words = SampleChunkWords(p->max_body_samples);
     const uint64_t words = PairSampleChunkWords(*p);

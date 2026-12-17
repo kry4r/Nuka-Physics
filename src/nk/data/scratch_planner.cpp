@@ -162,6 +162,9 @@ OpFieldTouch TouchOfOp(FieldId field, const phi::OpCall& call) {
             if (op == phi::NkOp::LbvhQueryPairs) return {true, true};
             return {};
         case FieldId::PairSampleChunks:
+        case FieldId::SdfActivePairs:
+        case FieldId::SdfPairOffsets:
+        case FieldId::SdfPairScanScratch:
             if (op == phi::NkOp::NarrowphaseSdf) return {true, true};
             return {};
         case FieldId::ParticleSurfaceNodes:

@@ -5,6 +5,7 @@
 
 #include "scene/scene_ir.hpp"
 #include "scene/cooked_blob.hpp"
+#include "collision/sdf/fine_sdf_baker.hpp"
 #include "import/cooker/mesh_surface_cooker.hpp"
 
 namespace nuka::scene {
@@ -17,6 +18,9 @@ struct CookSceneOptions {
     bool general_single_hull = false;
     // Produce optional visual distance fields; they do not supply collision geometry.
     bool bake_link_sdf = false;
+    // Bake sparse narrow-band brick Fine-SDFs for collision meshes and visual links.
+    bool bake_fine_sdf = false;
+    collision::sdf::FineSdfParams fine_sdf_params{};
     import::cooker::MeshSurfaceCookOptions mesh_surface;
 };
 

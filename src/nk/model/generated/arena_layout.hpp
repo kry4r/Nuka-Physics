@@ -524,6 +524,17 @@ inline constexpr FieldLayout kFieldLayout[kFieldCount] = {
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_jacobian_a
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_jacobian_b
     {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // tendon_rigid_j
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // fsdf_headers
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // fsdf_aux_headers
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // fsdf_coarse_cells
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 2, 0},  // fsdf_coarse_phi
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 4, 0},  // fsdf_brick_bounds
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 8, 0},  // fsdf_occupancy_l1
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 8, 0},  // fsdf_occupancy_l0
+    {FieldArena::Persistent, FieldOwner::Model, FieldPer::Scalar, 1, 1, 2, 0},  // fsdf_bricks
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // sdf_active_pairs
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 4, 0},  // sdf_pair_offsets
+    {FieldArena::Scratch, FieldOwner::Data, FieldPer::Scalar, 1, 1, 1, 0},  // sdf_pair_scan_scratch
 };
 
 inline constexpr const FieldLayout& LayoutOf(FieldId id) {

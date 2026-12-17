@@ -221,9 +221,17 @@ World::World(Model model, uint32_t env_count, phi::Device* device,
             const auto* query = static_cast<const phi::LbvhQueryPairsParams*>(call.params);
             pair_sort_slots = uint64_t{query->env_count} * query->rigid_slot_cap;
         }
-        if (call.op == phi::NkOp::NarrowphaseSdf)
-            model_.capacities.pair_sample_chunk_words = phi::PairSampleChunkWords(
-                *static_cast<const phi::NarrowphaseSdfParams*>(call.params));
+        if (call.op == phi::NkOp::NarrowphaseSdf) {
+            const auto* sdf = static_cast<const phi::NarrowphaseSdfParams*>(call.params);
+            model_.capacities.pair_sample_chunk_words = phi::PairSampleChunkWords(*sdf);
+            if (sdf->fsdf_grid_count > 0u) {
+                const uint32_t pair_slots =
+                    std::min(sdf->max_contacts_per_env, sdf->rigid_slot_cap);
+                model_.capacities.max_sdf_active_pairs = sdf->env_count * pair_slots;
+                model_.capacities.sdf_pair_scan_scratch_bytes =
+                    phi::SdfPairScanScratchBytes(sdf->env_count);
+            }
+        }
         if (call.op == phi::NkOp::BlockDescentSolve) {
             const auto* solve = static_cast<const phi::BlockDescentSolveParams*>(call.params);
             model_.capacities.block_descent_scratch_words = std::max(model_.capacities.block_descent_scratch_words,
