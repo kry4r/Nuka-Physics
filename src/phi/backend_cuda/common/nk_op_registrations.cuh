@@ -30,5 +30,6 @@ void RegisterNkReadoutOps();
 void RegisterNkEnergyLedgerOps();
 void RegisterNkContactAuditOps();
 void RegisterNkSensorOps();
+void RegisterNkDomainRandomizationOps();
 
 }  // namespace nuka::phi

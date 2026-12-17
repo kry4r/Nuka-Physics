@@ -136,6 +136,7 @@ __global__ void IntegratePositionArticulationKernel(ArticulationDeviceState stat
 __global__ void UpdateWorldLinkPosesKernel(ArticulationDeviceState state,
                                            math::Transform* out_world_pose,
                                            const uint32_t* env_ids,
+                                           const uint8_t* env_mask,
                                            uint32_t articulations_per_env, ArticulationTreeView tree,
                                            uint32_t work_count) {
     using Group = TreeGroup<true>;
@@ -146,6 +147,9 @@ __global__ void UpdateWorldLinkPosesKernel(ArticulationDeviceState state,
               index % articulations_per_env
         : index;
     if (articulation >= state.articulation_count) {
+        return;
+    }
+    if (env_mask != nullptr && env_mask[articulation / articulations_per_env] == 0u) {
         return;
     }
 
@@ -188,13 +192,19 @@ Status OpFkWorldPoses(const ModelView& model, const DataView& data,
          p->articulation_count % p->articulations_per_env != 0u ||
          p->selected_env_count > p->articulation_count / p->articulations_per_env))
         return Status::Failed;
+    if (p->use_env_mask != 0u &&
+        (p->articulations_per_env == 0u || data.reset_env_mask == nullptr ||
+         p->articulation_count % p->articulations_per_env != 0u))
+        return Status::Failed;
     const ArticulationDeviceState state = MakeArticulationDeviceState(
         model, data, p->total_link_count, p->articulation_count);
     const uint32_t count = p->selected_env_count > 0u
         ? p->selected_env_count * p->articulations_per_env : p->articulation_count;
     const uint32_t* env_ids = p->selected_env_count > 0u ? data.reset_env_ids : nullptr;
+    const uint8_t* env_mask = p->use_env_mask != 0u ? data.reset_env_mask : nullptr;
     LaunchCuda(UpdateWorldLinkPosesKernel, TreeBlocks(count), dim3(kMassThreads),
-               0u, stream, state, data.link_pose, env_ids, p->articulations_per_env, MakeArticulationTreeView(model), count);
+               0u, stream, state, data.link_pose, env_ids, env_mask, p->articulations_per_env,
+               MakeArticulationTreeView(model), count);
     return LaunchOk(stream);
 }
 

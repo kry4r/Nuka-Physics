@@ -148,6 +148,7 @@ struct IntegrateVelocityParams {
     // Free-body velocity integration consumes world-frame COM force and torque.
     uint32_t total_body_count;
     uint32_t clear_body_forces = 1u;
+    uint32_t bodies_per_env = 0u;
 };
 
 struct SnapshotStepVelocityParams {
@@ -184,6 +185,7 @@ struct FkWorldPosesParams {
     uint32_t total_link_count;
     uint32_t articulations_per_env;
     uint32_t selected_env_count;  // 0 = all; otherwise index reset_env_ids
+    uint32_t use_env_mask = 0u;
 };
 
 struct FkLinkVelocitiesParams {
@@ -415,6 +417,7 @@ struct SyncLinkBodyPoseParams {
     uint32_t links_per_env;   // per-env link stride (the kernel grids env*links)
     uint32_t bodies_per_env;  // body rows per env (the per-env body stride)
     uint32_t selected_env_count;  // 0 = all; otherwise index reset_env_ids
+    uint32_t use_env_mask = 0u;
 };
 
 struct NarrowphaseHeightfieldParams {
@@ -897,6 +900,9 @@ struct ResetEnvsParams {
     float    jitter_q;
     uint32_t point_endpoints_per_env = 0u;
     uint32_t point_endpoint_terms_per_env = 0u;
+    uint32_t use_env_mask = 0u;
+    const void* external_mask = nullptr;
+    uint32_t mask_dtype = 0u;  // 0 = u8/bool, 1 = i32/u32
 };
 
 struct SnapshotStateParams {
@@ -920,6 +926,9 @@ struct RestoreStateParams {
     uint32_t total_particle_count;
     uint32_t point_endpoints_per_env = 0u;
     uint32_t point_endpoint_terms_per_env = 0u;
+    uint32_t use_env_mask = 0u;
+    const void* external_mask = nullptr;
+    uint32_t mask_dtype = 0u;  // 0 = u8/bool, 1 = i32/u32
 };
 
 struct ContactWarmStartParams {
@@ -940,6 +949,75 @@ struct RandomizeMaterialBucketsParams {
 struct RandomizeBodyParamsParams {
     uint64_t seed;
     float range;           // +/- fractional perturbation
+};
+
+enum class EnvSelectionMode : uint32_t {
+    All = 0u,
+    EnvIds = 1u,
+    DeviceMask = 2u,
+};
+
+enum DrParamMask : uint32_t {
+    kDrLinkMass         = 1u << 0,
+    kDrLinkCom          = 1u << 1,
+    kDrJointArmature    = 1u << 2,
+    kDrJointDamping     = 1u << 3,
+    kDrJointFriction    = 1u << 4,
+    kDrContactFriction  = 1u << 5,
+    kDrContactSolref    = 1u << 6,
+    kDrDriveStiffness   = 1u << 7,
+    kDrDriveDamping     = 1u << 8,
+    kDrDriveForceLimit  = 1u << 9,
+    kDrEnvGravity       = 1u << 10,
+    kDrRigidBodyMass    = 1u << 11,
+};
+
+struct DrRange {
+    float lo = 0.0f;
+    float hi = 0.0f;
+};
+
+struct ApplyDomainRandomizationParams {
+    uint32_t env_count = 0u;
+    uint32_t links_per_env = 0u;
+    uint32_t bodies_per_env = 0u;
+    uint32_t num_material_buckets = 0u;
+    uint32_t selection_mode = 0u;
+    uint32_t selected_count = 0u;
+    uint32_t param_mask = 0u;
+    uint32_t inertia_scale_mode = 0u;
+    uint32_t advance_episode = 1u;
+    uint32_t enable_per_env_gravity = 0u;
+    uint64_t seed = 0u;
+    const void* external_mask = nullptr;
+    uint32_t mask_dtype = 0u;
+    DrRange mass_mul{1.0f, 1.0f};
+    DrRange com_offset_x{0.0f, 0.0f};
+    DrRange com_offset_y{0.0f, 0.0f};
+    DrRange com_offset_z{0.0f, 0.0f};
+    DrRange friction_mul{1.0f, 1.0f};
+    DrRange spin_roll_mul{1.0f, 1.0f};
+    DrRange restitution_off{0.0f, 0.0f};
+    DrRange solref_timeconst_mul{1.0f, 1.0f};
+    DrRange armature_off{0.0f, 0.0f};
+    DrRange joint_damping_mul{1.0f, 1.0f};
+    DrRange joint_frictionloss_mul{1.0f, 1.0f};
+    DrRange drive_stiffness_mul{1.0f, 1.0f};
+    DrRange drive_damping_mul{1.0f, 1.0f};
+    DrRange drive_force_limit_mul{1.0f, 1.0f};
+    DrRange gravity_x_off{0.0f, 0.0f};
+    DrRange gravity_y_off{0.0f, 0.0f};
+    DrRange gravity_z_off{0.0f, 0.0f};
+    float nominal_gravity[3] = {0.0f, 0.0f, -9.81f};
+};
+
+struct BroadcastLinkParamParams {
+    uint32_t field_id = 0u;
+    uint32_t env_count = 0u;
+    uint32_t links_per_env = 0u;
+    uint32_t link_index = 0u;
+    uint32_t width = 1u;
+    float values[36] = {};
 };
 
 } // namespace nuka::phi

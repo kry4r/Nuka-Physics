@@ -920,9 +920,10 @@ nuka_result_t nuka_world_get_resource_info(nuka_world_handle world, nuka_world_r
     const auto& c = model.capacities;
     uint64_t model_bytes;
     model.ComputeModelSegments(&model_bytes);
-    uint64_t arenas[nuka::nk::Arena::kArenaCount];
-    nuka::nk::Arena::ComputeSegments(c, arenas);
-    *out = {model_bytes, arenas[0], arenas[1], c.env_count,
+    *out = {model_bytes,
+            w.GetData().AllocatedBytes(nuka::nk::FieldArena::Persistent),
+            w.GetData().AllocatedBytes(nuka::nk::FieldArena::Scratch),
+            c.env_count,
             c.max_contacts_per_env, c.max_rows_per_env, c.dofs_per_env,
             c.bodies_per_env, c.particles_per_env};
     return NUKA_RESULT_OK;
@@ -1061,6 +1062,40 @@ nuka_result_t nuka_world_reset_envs(nuka_world_handle world,
                 if (status != nuka::phi::Status::Ok) break;
             }
         }
+        return nuka::c_abi::MapStatusToResult(status);
+    } catch (const std::bad_alloc&) {
+        return NUKA_RESULT_OUT_OF_MEMORY;
+    } catch (const std::exception& error) {
+        return nuka::c_abi::MapExceptionToResult(error);
+    } catch (...) {
+        return NUKA_RESULT_INTERNAL;
+    }
+}
+
+nuka_result_t nuka_world_reset_env_mask_device(
+    nuka_world_handle world,
+    const void* device_mask_ptr,
+    uint32_t env_count,
+    nuka_mask_dtype_t mask_dtype,
+    uint32_t flags,
+    void* external_stream) {
+    auto* record = nuka::c_abi::WorldTable().Get(world);
+    if (record == nullptr) return NUKA_RESULT_NULL_HANDLE;
+    if (!record->world) return NUKA_RESULT_NOT_SUPPORTED;
+    if (env_count != record->world->EnvCount() ||
+        (mask_dtype != NUKA_MASK_U8 && mask_dtype != NUKA_MASK_I32)) {
+        return NUKA_RESULT_INVALID_ARG;
+    }
+    try {
+        nuka::phi::ApplyDomainRandomizationParams dr_params{};
+        const nuka::phi::ApplyDomainRandomizationParams* dr_ptr = nullptr;
+        if ((flags & NUKA_RESET_FLAG_APPLY_DR) != 0u && record->dr_config.enabled) {
+            dr_params = nuka::c_abi::BuildDomainRandomizationParams(*record, record->dr_config, true);
+            dr_ptr = &dr_params;
+        }
+        const auto status = record->world->ResetDeviceMask(
+            device_mask_ptr, env_count, static_cast<uint32_t>(mask_dtype),
+            flags, dr_ptr, external_stream);
         return nuka::c_abi::MapStatusToResult(status);
     } catch (const std::bad_alloc&) {
         return NUKA_RESULT_OUT_OF_MEMORY;

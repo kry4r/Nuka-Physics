@@ -794,6 +794,7 @@ if(CMAKE_CUDA_COMPILER)
     )
     add_library(nuka_phi2_cuda_readout OBJECT
         phi/backend_cuda/readout/readout.cu
+        phi/backend_cuda/readout/domain_randomization.cu
         phi/backend_cuda/readout/energy_ledger.cu
         phi/backend_cuda/readout/contact_audit.cu
         phi/backend_cuda/readout/physics_stage_metrics.cu

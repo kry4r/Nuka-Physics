@@ -216,7 +216,7 @@ enum class FieldId : uint16_t {
     TaskRotationTarget,  // task_rotation_target (per:articulation arena:persistent owner:data flags:[param])
     TaskLocalPose,  // task_local_pose (per:articulation arena:persistent owner:data flags:[param])
     BodyInertialFrame,  // body_inertial_frame (per:body arena:persistent owner:data flags:[param])
-    BodyWorldInvInertia,  // body_world_inv_inertia (per:body arena:scratch owner:data)
+    BodyWorldInvInertia,  // body_world_inv_inertia (per:body arena:persistent owner:data)
     StepQdotFlat,  // step_qdot_flat (per:articulation_dof arena:scratch owner:data)
     StepBodyLinearVelocity,  // step_body_linear_velocity (per:body arena:scratch owner:data)
     StepBodyAngularVelocity,  // step_body_angular_velocity (per:body arena:scratch owner:data)
@@ -413,8 +413,8 @@ enum class FieldId : uint16_t {
     VbdSolveAudit,  // vbd_solve_audit (per:scalar arena:scratch owner:data elem:20 count:vbd_vertices_per_env*env_count flags:[readout])
     ControlScratch,  // control_scratch (per:articulation_dof arena:scratch owner:data elem:8)
     VbdFreeVelocity,  // vbd_free_velocity (per:scalar arena:scratch owner:data count:vbd_vertices_per_env*env_count)
-    ContactRowExtent,  // contact_row_extent (per:env arena:scratch owner:data elem:2)
-    ContactCacheExtent,  // contact_cache_extent (per:env arena:scratch owner:data elem:2)
+    ContactRowExtent,  // contact_row_extent (per:env arena:persistent owner:data elem:2)
+    ContactCacheExtent,  // contact_cache_extent (per:env arena:persistent owner:data elem:2)
     LinkTreeDepth,  // link_tree_depth (per:link arena:persistent owner:model)
     ArticulationTreeDepth,  // articulation_tree_depth (per:articulation arena:persistent owner:model)
     LinkChildRange,  // link_child_range (per:link arena:persistent owner:model elem:2)
@@ -470,6 +470,20 @@ enum class FieldId : uint16_t {
     JointActuatorGravityCompensation,  // joint_actuator_gravity_compensation (per:link arena:persistent owner:model)
     JointGravityForce,  // joint_gravity_force (per:link arena:scratch owner:data flags:[readout])
     EnergyJointStartAngularVelocity,  // energy_joint_start_angular_velocity (per:link arena:scratch owner:data)
+    NominalLinkInertia,  // nominal_link_inertia (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalJointArmature,  // nominal_joint_armature (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalJointDamping,  // nominal_joint_damping (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalJointFrictionloss,  // nominal_joint_frictionloss (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalDriveStiffness,  // nominal_drive_stiffness (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalDriveDamping,  // nominal_drive_damping (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalDriveForceLimit,  // nominal_drive_force_limit (per:scalar arena:persistent owner:model count:links_per_env)
+    NominalMatBuckets,  // nominal_mat_buckets (per:scalar arena:persistent owner:model count:num_material_buckets*22)
+    NominalBodyInvMass,  // nominal_body_inv_mass (per:scalar arena:persistent owner:model count:bodies_per_env)
+    NominalBodyInvInertia,  // nominal_body_inv_inertia (per:scalar arena:persistent owner:model count:bodies_per_env)
+    ResetEnvMask,  // reset_env_mask (per:env arena:scratch owner:data)
+    StepControlBlock,  // step_control_block (per:scalar arena:persistent owner:data count:16)
+    EnvGravity,  // env_gravity (per:env arena:persistent owner:data flags:[param])
+    DrEnvEpisode,  // dr_env_episode (per:env arena:persistent owner:data)
     Count
 };
 
@@ -935,6 +949,20 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "joint_actuator_gravity_compensation",
     "joint_gravity_force",
     "energy_joint_start_angular_velocity",
+    "nominal_link_inertia",
+    "nominal_joint_armature",
+    "nominal_joint_damping",
+    "nominal_joint_frictionloss",
+    "nominal_drive_stiffness",
+    "nominal_drive_damping",
+    "nominal_drive_force_limit",
+    "nominal_mat_buckets",
+    "nominal_body_inv_mass",
+    "nominal_body_inv_inertia",
+    "reset_env_mask",
+    "step_control_block",
+    "env_gravity",
+    "dr_env_episode",
 };
 inline constexpr const char* FieldName(FieldId id) {
     return static_cast<int>(id) < kFieldCount ? kFieldNames[static_cast<int>(id)] : "unknown";

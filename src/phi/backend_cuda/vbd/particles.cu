@@ -13,6 +13,7 @@
 #include "nk/model/generated/views.hpp"  // ModelView / DataView (complete types)
 #include "phi/backend_cuda/launch.cuh"
 #include "phi/backend_cuda/launch_grid.cuh"
+#include "phi/backend_cuda/common/device_math.cuh"
 #include "phi/backend_cuda/common/nk_op_registrations.cuh"
 #include "phi/backend_cuda/common/registry.cuh"
 #include "phi/op_schema.hpp"
@@ -327,7 +328,9 @@ __global__ void ParticlePredictKernel(
     math::Vec3* __restrict__ contact_reference, math::Vec3* __restrict__ projection_delta,
     const float* __restrict__ inv_mass,
     const math::Vec3* __restrict__ kinematic_target,
-    math::Vec3 gravity, float dt) {
+    const uint32_t* __restrict__ step_control_block,
+    const math::Vec3* __restrict__ env_gravity,
+    math::Vec3 fallback_gravity, float dt) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count || i % per_env < active_begin) return;
     if (i % per_env >= block_begin && i % per_env < block_end) return;
@@ -341,6 +344,8 @@ __global__ void ParticlePredictKernel(
         projection_delta[i] = {};
         return;
     }
+    const math::Vec3 gravity =
+        nkops::ResolveEnvGravity(step_control_block, env_gravity, i / per_env, fallback_gravity);
     math::Vec3 velocity = velocities[i];
     velocity = Add(velocity, Scale(gravity, dt));
     velocities[i] = velocity;
@@ -445,7 +450,7 @@ Status OpParticlePredict(const ModelView&, const DataView& data,
                data.particle_pos, data.particle_prev_pos,
                data.pbf_predicted_pos, data.particle_vel, data.particle_v_pre,
                data.particle_projection_delta, data.particle_inv_mass,
-               data.particle_kinematic_target,
+               data.particle_kinematic_target, data.step_control_block, data.env_gravity,
                math::Vec3{p->gravity[0], p->gravity[1], p->gravity[2]}, p->dt);
     return cudaGetLastError() == cudaSuccess ? Status::Ok : Status::Failed;
 }

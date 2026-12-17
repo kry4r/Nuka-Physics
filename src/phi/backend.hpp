@@ -85,6 +85,8 @@ struct BackendI {
     PlanMetrics (*plan_metrics)(Backend*, Plan*);
     // Submit ordered repetitions of the complete plan and report the number successfully submitted.
     Status (*plan_execute_repeated)(Backend*, Plan*, uint32_t, uint32_t*, ExecutionError*) = nullptr;
+    Status (*wait_external_stream)(Backend*, void* external_stream) = nullptr;
+    Status (*signal_external_stream)(Backend*, void* external_stream) = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -159,6 +161,16 @@ inline float BackendEventElapsedMs(Backend* b, Event* start, Event* end) {
 }
 inline ResourceInfo BackendResourceInfo(Backend* b) { return IfaceOf(b)->resource_info(b); }
 inline PlanMetrics BackendPlanMetrics(Backend* b, Plan* p) { return IfaceOf(b)->plan_metrics(b, p); }
+inline Status BackendWaitExternalStream(Backend* b, void* external_stream) {
+    if (external_stream == nullptr) return Status::Ok;
+    const auto fn = IfaceOf(b)->wait_external_stream;
+    return fn ? fn(b, external_stream) : Status::Unsupported;
+}
+inline Status BackendSignalExternalStream(Backend* b, void* external_stream) {
+    if (external_stream == nullptr) return Status::Ok;
+    const auto fn = IfaceOf(b)->signal_external_stream;
+    return fn ? fn(b, external_stream) : Status::Unsupported;
+}
 
 // --- Device convenience wrappers ----------------------------------------
 inline const char* DeviceName(Device* d) { return IfaceOf(d)->get_name(d); }

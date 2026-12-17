@@ -391,6 +391,10 @@ void BindDataPointer(phi::DataView& v, FieldId id, void* p) {
         case FieldId::TaskTarget:          v.task_target = static_cast<math::Vec3*>(p); break;
         case FieldId::TaskRotationTarget:  v.task_rotation_target = static_cast<math::Quat*>(p); break;
         case FieldId::TaskLocalPose:       v.task_local_pose = static_cast<math::Transform*>(p); break;
+        case FieldId::ResetEnvMask:        v.reset_env_mask = static_cast<uint8_t*>(p); break;
+        case FieldId::StepControlBlock:    v.step_control_block = static_cast<uint32_t*>(p); break;
+        case FieldId::EnvGravity:          v.env_gravity = static_cast<math::Vec3*>(p); break;
+        case FieldId::DrEnvEpisode:        v.dr_env_episode = static_cast<uint32_t*>(p); break;
         default: break;  // model-owned field id: not a DataView member.
     }
 }
@@ -399,7 +403,13 @@ void BindDataPointer(phi::DataView& v, FieldId id, void* p) {
 
 phi::Status Data::Allocate(phi::BufferType* bt, const ModelCapacities& caps,
                            phi::DataView* out_view) {
-    const phi::Status s = arena_.Allocate(bt, caps);
+    return Allocate(bt, caps, nullptr, 0, false, out_view);
+}
+
+phi::Status Data::Allocate(phi::BufferType* bt, const ModelCapacities& caps,
+                           const phi::OpCall* calls, int call_count,
+                           bool allow_aliasing, phi::DataView* out_view) {
+    const phi::Status s = arena_.Allocate(bt, caps, calls, call_count, allow_aliasing);
     if (s != phi::Status::Ok) {
         return s;
     }
@@ -507,9 +517,9 @@ bool Data::UploadPersistent(const std::vector<uint8_t>& bytes) const {
     }
     if (phi::BufferUpload(buffer, bytes.data(), 0, bytes.size()) != phi::Status::Ok) return false;
     for (const auto& segment : arena_.Segments()) {
+        if (segment.arena != 1u) continue;
         if (segment.field != FieldId::ContactSolveMetrics && segment.field != FieldId::ContactSolveCounts &&
-            segment.field != FieldId::ContactSolveWorstTerms &&
-            segment.field != FieldId::ContactRowExtent && segment.field != FieldId::ContactCacheExtent)
+            segment.field != FieldId::ContactSolveWorstTerms && segment.field != FieldId::Urows)
             continue;
         if (phi::BufferMemset(arena_.ScratchBuffer(), 0, segment.offset, segment.bytes) != phi::Status::Ok)
             return false;

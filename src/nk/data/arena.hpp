@@ -24,6 +24,9 @@ public:
     // Allocate the arena buffers from the capacities and lay out + memset(0)
     // every data-owned field. Returns Ok / OutOfMemory / Failed.
     phi::Status Allocate(phi::BufferType* bt, const ModelCapacities& caps);
+    phi::Status Allocate(phi::BufferType* bt, const ModelCapacities& caps,
+                         const phi::OpCall* calls, int call_count,
+                         bool allow_aliasing);
 
     // Device base pointer of a field's segment (null if the field is not data-
     // owned or Arena is unallocated).

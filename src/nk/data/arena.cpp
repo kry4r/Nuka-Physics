@@ -57,12 +57,18 @@ std::vector<Arena::Segment> Arena::ComputeSegments(const ModelCapacities& caps,
 }
 
 phi::Status Arena::Allocate(phi::BufferType* bt, const ModelCapacities& caps) {
+    return Allocate(bt, caps, nullptr, 0, false);
+}
+
+phi::Status Arena::Allocate(phi::BufferType* bt, const ModelCapacities& caps,
+                            const phi::OpCall* calls, int call_count,
+                            bool allow_aliasing) {
     if (bt == nullptr) {
         return phi::Status::Failed;
     }
     if (caps.Validate() != phi::Status::Ok) return phi::Status::InvalidArgument;
     FreeAll();
-    segments_ = ComputeSegments(caps, arena_bytes_);
+    segments_ = ComputeSegments(caps, calls, call_count, allow_aliasing, arena_bytes_);
 
     phi::Buffer** bufs[kArenaCount] = {&persistent_, &scratch_};
     for (int a = 0; a < kArenaCount; ++a) {

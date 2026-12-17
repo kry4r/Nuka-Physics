@@ -5,6 +5,7 @@
 
 #include "nk/solve/collidable_owner.hpp"
 #include "phi/backend_cuda/launch.cuh"
+#include "phi/backend_cuda/common/device_math.cuh"
 #include "phi/backend_cuda/common/nk_op_registrations.cuh"
 #include "phi/backend_cuda/common/registry.cuh"
 #include "phi/backend_cuda/dynamics/articulation_types.cuh"
@@ -186,10 +187,11 @@ __global__ void ReadoutContactImpulseKernel(ModelView model, DataView data, Read
     if (threadIdx.x == 0u) p.contact_impulses[frame] = total;
 }
 
-__global__ void ReadoutTransmittedImpulseKernel(ModelView model, ReadoutSensorWrenchesParams p) {
+__global__ void ReadoutTransmittedImpulseKernel(ModelView model, DataView data, ReadoutSensorWrenchesParams p) {
     const uint32_t articulation = blockIdx.x;
     if (articulation >= p.env_count * p.articulations_per_env || threadIdx.x != 0u) return;
     const uint32_t env = articulation / p.articulations_per_env;
+    const math::Vec3 gravity = nkops::ResolveEnvGravity(data, env, p.gravity);
     const uint32_t offset = model.articulation_link_offset[articulation];
     const uint32_t count = model.articulation_link_count[articulation];
     const uint32_t frame_offset = env * p.bodies_per_env;
@@ -197,7 +199,7 @@ __global__ void ReadoutTransmittedImpulseKernel(ModelView model, ReadoutSensorWr
         const uint32_t link = offset + local;
         const uint32_t frame = frame_offset + link;
         auto impulse = sensor::InertialLoadImpulse(p.before[frame], p.after[frame],
-            model.link_inertia[link].m, p.gravity, p.interval);
+            model.link_inertia[link].m, gravity, p.interval);
         impulse.linear -= p.contact_impulses[frame].linear;
         impulse.angular -= p.contact_impulses[frame].angular;
         p.transmitted_impulses[link] = impulse;
@@ -232,7 +234,7 @@ Status OpReadoutSensorWrenches(const ModelView& model, const DataView& data,
         0u, stream, model, data, *p);
     if (p->joint_loads)
         LaunchCuda(ReadoutTransmittedImpulseKernel, dim3(p->env_count * p->articulations_per_env), dim3(32u),
-            0u, stream, model, *p);
+            0u, stream, model, data, *p);
     return cudaPeekAtLastError() == cudaSuccess ? Status::Ok : Status::Failed;
 }
 
@@ -345,8 +347,9 @@ __global__ void SampleStateSensorKernel(DataView data, SampleStateSensorParams p
     const auto after = MountedFrame(p.after[frame_index], desc.local_offset);
     if (desc.kind == sensor::StateSensorKind::Imu) {
         const auto orientation = RotationMidpoint(before.pose.rotation, after.pose.rotation);
+        const auto gravity = nkops::ResolveEnvGravity(data, env, p.gravity);
         const auto impulse = mg::Sub(mg::Sub(after.linear_velocity, before.linear_velocity),
-                                     mg::Scale(p.gravity, static_cast<float>(p.interval)));
+                                     mg::Scale(gravity, static_cast<float>(p.interval)));
         const auto specific_impulse = mg::RotateByQuatNormalized(InverseRotation(orientation), impulse);
         const auto angular_integral = mg::RotateByQuatNormalized(InverseRotation(orientation),
             mg::Scale(mg::Add(before.angular_velocity, after.angular_velocity), static_cast<float>(0.5 * p.interval)));

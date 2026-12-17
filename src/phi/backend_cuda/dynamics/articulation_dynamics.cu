@@ -36,7 +36,8 @@ __global__ void ArticulationReferenceWeightsKernel(ArticulationDeviceState state
     float* const solution = workspace.Values(CrbaVector::QdotWork);
     float* const factor = data.m_factor + size_t{articulation} * p.max_dof * p.max_dof;
     float* const diagonal = model.dof_invweight0 + size_t{articulation} * p.max_dof;
-    PrepareArticulationKinematics(state, data.link_wrench, 0u, tree, state.link_xup + offset);
+    PrepareArticulationKinematics(state, data.link_wrench, 0u, tree, state.link_xup + offset,
+        state.link_velocity_bias + offset, state.link_bias_force + offset);
     ComputeArticulationMass(state, p.max_dof,
         reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia) + offset, state.link_xup + offset,
         data.m, nullptr, 0.0f, tree, link_dof);
@@ -102,11 +103,18 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
     const uint32_t offset = state.articulation_link_offset[articulation];
     const uint32_t count = state.articulation_link_count[articulation];
     const uint32_t stride = p.max_dof;
+    static_assert(sizeof(LinkSpatialAccel) == 6u * sizeof(float) &&
+                  sizeof(LinkSpatialVel) == 6u * sizeof(float) &&
+                  sizeof(LinkBiasForce) == 6u * sizeof(float),
+                  "spatial link scratch records must remain 6 floats");
+    static_assert(sizeof(LinkSpatialAccel) + sizeof(LinkBiasForce) <= sizeof(LinkSpatialInertia),
+                  "staged accel and bias force must fit inside the composite-inertia overlay");
     const uint32_t work_words = stride * MassWorkStride(stride);
     const uint32_t comp_words = StageLinks ? p.max_links * (sizeof(LinkSpatialInertia) / sizeof(float)) : 0u;
     const uint32_t xform_words = StageLinks ? p.max_links * (sizeof(LinkSpatialTransform) / sizeof(float)) : 0u;
+    const uint32_t vel_bias_words = StageLinks ? p.max_links * (sizeof(LinkSpatialVel) / sizeof(float)) : 0u;
     const uint32_t overlay_words = StageLinks ? max(work_words, comp_words) : work_words;
-    const uint32_t words = overlay_words + 4u * stride + p.max_links + xform_words;
+    const uint32_t words = overlay_words + 4u * stride + p.max_links + xform_words + vel_bias_words;
     float* const work = shared + (Packed ? threadIdx.x / 32u * words : 0u);
     float* const velocity = work + overlay_words;
     float* const acceleration = velocity + stride;
@@ -118,13 +126,22 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
     if (dof == kInvalidLink) return;
     float* const bias = data.articulation_bias + size_t{articulation} * stride;
     float* const factor = data.m_factor + size_t{articulation} * stride * stride;
-    const math::Vec3 gravity{p.gravity[0], p.gravity[1], p.gravity[2]};
-    // Transforms stay live across the solve; composite inertia shares SMEM with the later mass factor.
+    const uint32_t env = p.links_per_env > 0u ? offset / p.links_per_env : 0u;
+    const math::Vec3 gravity = ResolveEnvGravity(data, env, p.gravity);
+    // Transforms and velocity bias stay live; accel and bias force share SMEM with composite/mass factor.
     auto* transforms = StageLinks ? reinterpret_cast<LinkSpatialTransform*>(link_dof + p.max_links) :
                                   state.link_xup + offset;
+    auto* vel_bias = StageLinks ? reinterpret_cast<LinkSpatialVel*>(transforms + p.max_links) :
+                                state.link_velocity_bias + offset;
     auto* composite = StageLinks ? reinterpret_cast<LinkSpatialInertia*>(work) :
         reinterpret_cast<LinkSpatialInertia*>(data.link_composite_inertia) + offset;
-    PrepareArticulationKinematics<Packed>(state, data.link_wrench, p.apply_link_wrench, tree, transforms);
+    auto* link_accel = StageLinks ? reinterpret_cast<LinkSpatialAccel*>(work) :
+                                  state.link_acceleration + offset;
+    auto* link_bias = StageLinks ?
+        reinterpret_cast<LinkBiasForce*>(work + size_t{p.max_links} * (sizeof(LinkSpatialAccel) / sizeof(float))) :
+        state.link_bias_force + offset;
+    PrepareArticulationKinematics<Packed>(state, data.link_wrench, p.apply_link_wrench, tree,
+                                          transforms, vel_bias, link_bias);
     for (uint32_t depth = 0u; depth <= tree.max_depth[articulation]; ++depth) {
         for (uint32_t local = lane; local < count; local += Group::Width()) {
             const uint32_t link = offset + local;
@@ -132,7 +149,7 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
             float a[6];
             const uint32_t parent = state.parent_link[link];
             if (parent != kInvalidLink) {
-                TransformMotion(transforms[local], state.link_acceleration[offset + parent].a, a);
+                TransformMotion(transforms[local], link_accel[parent].a, a);
             } else if (state.joint_type[link] == ArticulationJointType::FloatingBase) {
                 const auto g = RotateByQuatInverse(state.base_pose[articulation].rotation, gravity);
                 Zero6(a);
@@ -142,18 +159,18 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
                 GravityAcceleration(gravity, world);
                 TransformMotion(transforms[local], world, a);
             }
-            Add6InPlace(a, state.link_velocity_bias[link].v);
-            ArrayToAccel(a, &state.link_acceleration[link]);
+            Add6InPlace(a, vel_bias[local].v);
+            ArrayToAccel(a, &link_accel[local]);
         }
         Group::Sync();
     }
     for (uint32_t local = lane; local < count; local += Group::Width()) {
         const uint32_t link = offset + local;
         float force[6];
-        Mat66MulVec6(state.link_inertia[link].I, state.link_acceleration[link].a, force);
-        Add6InPlace(state.link_bias_force[link].p, force);
+        Mat66MulVec6(state.link_inertia[link].I, link_accel[local].a, force);
+        Add6InPlace(link_bias[local].p, force);
         if (LinkGravityCompensation(state, data, link, p.links_per_env, p.bodies_per_env, gravity, force)) {
-            for (uint32_t c = 0u; c < 6u; ++c) state.link_bias_force[link].p[c] -= force[c];
+            for (uint32_t c = 0u; c < 6u; ++c) link_bias[local].p[c] -= force[c];
         }
     }
     Group::Sync();
@@ -164,8 +181,8 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
             for (uint32_t i = tree.child_range[2u * link]; i < tree.child_range[2u * link + 1u]; ++i) {
                 const uint32_t child = tree.children[i];
                 float force[6];
-                TransformForceTranspose(transforms[child - offset], state.link_bias_force[child].p, force);
-                Add6InPlace(state.link_bias_force[link].p, force);
+                TransformForceTranspose(transforms[child - offset], link_bias[child - offset].p, force);
+                Add6InPlace(link_bias[local].p, force);
             }
         }
         Group::Sync();
@@ -175,8 +192,8 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
         const uint32_t link = dof_link[d], component = dof_component[d];
         const bool scalar = component == kInvalidLink;
         velocity[d] = DofVelocity(state, link, component);
-        bias[d] = scalar ? Dot6(state.joint_motion_subspace[link].s, state.link_bias_force[link].p)
-                         : state.link_bias_force[link].p[component];
+        bias[d] = scalar ? Dot6(state.joint_motion_subspace[link].s, link_bias[link - offset].p)
+                         : link_bias[link - offset].p[component];
         if (scalar) bias[d] += data.joint_gravity_force[link];
         const bool spherical = state.joint_type[link] == ArticulationJointType::Spherical;
         const float damping = scalar ? state.joint_damping[link] +
@@ -233,19 +250,20 @@ __global__ void ArticulationDynamicsKernel(ArticulationDeviceState state, DataVi
                 a[3] -= g.x; a[4] -= g.y; a[5] -= g.z;
             } else {
                 if (parent != kInvalidLink) {
-                    TransformMotion(transforms[local], state.link_acceleration[offset + parent].a, a);
+                    TransformMotion(transforms[local], link_accel[parent].a, a);
                 } else {
                     float world[6];
                     GravityAcceleration(gravity, world);
                     TransformMotion(transforms[local], world, a);
                 }
                 for (uint32_t c = 0u; c < 6u; ++c)
-                    a[c] += state.link_velocity_bias[link].v[c] +
+                    a[c] += vel_bias[local].v[c] +
                             state.joint_motion_subspace[link].s[c] * state.qddot[link];
                 if (state.joint_type[link] == ArticulationJointType::Spherical)
                     for (uint32_t c = 0u; c < 3u; ++c) a[c] += acceleration[link_dof[local] + c];
             }
-            ArrayToAccel(a, &state.link_acceleration[link]);
+            ArrayToAccel(a, &link_accel[local]);
+            if constexpr (StageLinks) ArrayToAccel(a, &state.link_acceleration[link]);
         }
         Group::Sync();
     }
@@ -313,7 +331,7 @@ Status OpArticulationDynamics(const ModelView& model, const DataView& data,
     const size_t bytes = work_bytes + base_bytes;
     constexpr size_t group_budget = 48u * 1024u / kTreesPerBlock;
     const size_t staged = std::max(work_bytes, size_t{p.max_links} * sizeof(LinkSpatialInertia)) +
-        base_bytes + size_t{p.max_links} * sizeof(LinkSpatialTransform);
+        base_bytes + size_t{p.max_links} * (sizeof(LinkSpatialTransform) + sizeof(LinkSpatialVel));
     const bool packed = p.max_dof <= 32u && bytes <= group_budget;
     const bool stage_links = packed && staged <= group_budget;
     auto kernel = ArticulationDynamicsKernel<64u>;

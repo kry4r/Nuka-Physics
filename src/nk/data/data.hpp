@@ -30,6 +30,9 @@ public:
     // Allocate the arena from the capacities and fill `out_view`. Ok / OOM.
     phi::Status Allocate(phi::BufferType* bt, const ModelCapacities& caps,
                          phi::DataView* out_view);
+    phi::Status Allocate(phi::BufferType* bt, const ModelCapacities& caps,
+                         const phi::OpCall* calls, int call_count,
+                         bool allow_aliasing, phi::DataView* out_view);
 
     // Re-fill `out_view` from the current arena (after a move or for a second
     // consumer). No allocation.

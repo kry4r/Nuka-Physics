@@ -596,7 +596,8 @@ __global__ void EnergyLedgerKernel(ModelView m, DataView d, ReadoutEnergyLedgerP
             values[Column(EnergyColumn::Throughput)] += fabs(value);
     };
     double kinetic = 0.0, gravity = 0.0, elastic = 0.0, position = 0.0, position_kinetic = 0.0;
-    const Vec3 g{p.gravity[0], p.gravity[1], p.gravity[2]};
+    const Vec3 g = ResolveEnvGravity(d, env, p.gravity);
+    const float g_comp[3] = {g.x, g.y, g.z};
     for (uint32_t local = threadIdx.x; local < p.particles_per_env; local += blockDim.x) {
         const uint32_t particle = env * p.particles_per_env + local;
         if (p.stage == EnergyStage::Begin) d.energy_particle_start[particle] = d.particle_pos[particle];
@@ -735,7 +736,7 @@ __global__ void EnergyLedgerKernel(ModelView m, DataView d, ReadoutEnergyLedgerP
             const double mean = 0.5 * (before[a] + solved[a]);
             stress_work += d.energy_grid_stress_impulse[at] * mean;
             viscous_work += d.energy_grid_viscous_impulse[at] * mean;
-            const double boundary = mass * (predicted[a] - before[a] - double(p.gravity[a]) * p.dt) -
+            const double boundary = mass * (predicted[a] - before[a] - double(g_comp[a]) * p.dt) -
                 d.energy_grid_stress_impulse[at];
             if (d.energy_grid_prescribed[node] != 0u) boundary_work += boundary * mean;
         }

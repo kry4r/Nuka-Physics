@@ -102,6 +102,15 @@ nuka_result_t nuka_world_set_domain_randomization(
 // scale), NUKA_RESULT_NULL_HANDLE for a bad world. No throw across the boundary.
 nuka_result_t nuka_world_apply_domain_randomization(nuka_world_handle world);
 
+// Async GPU domain randomization for masked environments without host synchronization.
+// NULL device_mask_ptr randomizes all environments; external_stream is an optional device stream.
+nuka_result_t nuka_world_apply_domain_randomization_mask_device(
+    nuka_world_handle world,
+    const void* device_mask_ptr,
+    uint32_t env_count,
+    nuka_mask_dtype_t mask_dtype,
+    void* external_stream);
+
 #ifdef __cplusplus
 }
 #endif

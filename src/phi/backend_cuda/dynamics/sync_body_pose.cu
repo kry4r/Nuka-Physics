@@ -30,12 +30,14 @@ __global__ void SyncLinkBodyPoseKernel(
     uint32_t bodies_per_env,
     uint32_t env_count,
     const uint32_t* env_ids,
+    const uint8_t* env_mask,
     math::Transform* __restrict__ body_pose) {
     const uint32_t work = blockIdx.x * blockDim.x + threadIdx.x;
     if (work >= total_links) return;
     const uint32_t env_slot = work / links_per_env;
     const uint32_t env = env_ids ? env_ids[env_slot] : env_slot;
     if (env >= env_count) return;
+    if (env_mask != nullptr && env_mask[env] == 0u) return;
     const uint32_t gl = env * links_per_env + work % links_per_env;
     const uint32_t b_local = link_body[gl];
     if (b_local >= bodies_per_env) return;  // link owns no movable body row.
@@ -61,12 +63,14 @@ __global__ void SyncProxyCollidablePoseKernel(
     uint32_t bodies_per_env,
     uint32_t env_count,
     const uint32_t* env_ids,
+    const uint8_t* env_mask,
     math::Transform* __restrict__ body_pose) {
     const uint32_t work = blockIdx.x * blockDim.x + threadIdx.x;
     if (work >= total_bodies) return;
     const uint32_t env_slot = work / bodies_per_env;
     const uint32_t env = env_ids ? env_ids[env_slot] : env_slot;
     if (env >= env_count) return;
+    if (env_mask != nullptr && env_mask[env] == 0u) return;
     const uint32_t gb = env * bodies_per_env + work % bodies_per_env;
     const uint32_t link_local = body_collidable_link[gb];
     if (link_local != ~uint32_t(0)) {
@@ -89,9 +93,11 @@ Status OpSyncLinkBodyPose(const ModelView& model, const DataView& data,
     if (p->env_count == 0u || p->bodies_per_env == 0u) return Status::Ok;
     if (data.body_pose == nullptr) return Status::Ok;  // nothing to sync.
     if (p->selected_env_count > p->env_count ||
-        (p->selected_env_count > 0u && data.reset_env_ids == nullptr)) return Status::Failed;
+        (p->selected_env_count > 0u && data.reset_env_ids == nullptr) ||
+        (p->use_env_mask != 0u && data.reset_env_mask == nullptr)) return Status::Failed;
     const uint32_t selected_count = p->selected_env_count > 0u ? p->selected_env_count : p->env_count;
     const uint32_t* env_ids = p->selected_env_count > 0u ? data.reset_env_ids : nullptr;
+    const uint8_t* env_mask = p->use_env_mask != 0u ? data.reset_env_mask : nullptr;
     // Link collidables use the selected environment's FK state.
     if (data.link_pose != nullptr && model.link_body != nullptr &&
         p->links_per_env > 0u) {
@@ -102,7 +108,7 @@ Status OpSyncLinkBodyPose(const ModelView& model, const DataView& data,
                    static_cast<const uint32_t*>(model.link_body),
                    static_cast<const uint32_t*>(model.link_geom_kind),
                    static_cast<const math::Transform*>(model.link_geom_local),
-                   total, p->links_per_env, p->bodies_per_env, p->env_count, env_ids,
+                   total, p->links_per_env, p->bodies_per_env, p->env_count, env_ids, env_mask,
                    static_cast<math::Transform*>(data.body_pose));
     }
     // Additional collision shapes use the same owner state and environment mask.
@@ -116,7 +122,7 @@ Status OpSyncLinkBodyPose(const ModelView& model, const DataView& data,
                    static_cast<const uint32_t*>(model.body_collidable_link),
                    static_cast<const math::Transform*>(model.body_collidable_local),
                    static_cast<const uint32_t*>(model.body_collidable_body),
-                   total_bodies, p->links_per_env, p->bodies_per_env, p->env_count, env_ids,
+                   total_bodies, p->links_per_env, p->bodies_per_env, p->env_count, env_ids, env_mask,
                    static_cast<math::Transform*>(data.body_pose));
     }
     return (cudaGetLastError() == cudaSuccess) ? Status::Ok : Status::Failed;

@@ -9,6 +9,7 @@
 #include "nk/model/generated/views.hpp"
 #include "nk/solve/collidable_owner.hpp"
 #include "phi/backend_cuda/launch.cuh"
+#include "phi/backend_cuda/common/device_math.cuh"
 #include "phi/backend_cuda/common/nk_op_registrations.cuh"
 #include "phi/backend_cuda/common/registry.cuh"
 #include "phi/backend_cuda/dynamics/rigid_types.cuh"
@@ -118,10 +119,11 @@ __global__ void RestartContactPredictKernel(DataView d, ClothStepParams p) {
     const auto& l = p.layout;
     if (item >= l.vertices * l.env_count ||
         (d.vbd_history_ready[item / l.vertices] & nk::kVbdHistoryRestart) == 0u) return;
-    const uint32_t particle = (item / l.vertices) * l.particles_per_env + l.begin + item % l.vertices;
+    const uint32_t env = item / l.vertices;
+    const uint32_t particle = env * l.particles_per_env + l.begin + item % l.vertices;
     const float inverse_mass = d.particle_inv_mass[particle];
     if (!(inverse_mass > 0.0f)) return;
-    const math::Vec3 gravity{p.gravity[0], p.gravity[1], p.gravity[2]};
+    const math::Vec3 gravity = nkops::ResolveEnvGravity(d, env, p.gravity);
     const auto velocity = d.vbd_history_vel[item] + gravity * p.dt;
     d.vbd_restart[item] = 1u;
     d.vbd_step[item] = p.dt;
@@ -181,7 +183,7 @@ __global__ void ClothPredictKernel(DataView data, ClothStepParams p) {
     const float h = p.dt;
     const float ht = EffectiveStep(second_order, h);
     data.vbd_step[item] = ht;
-    const math::Vec3 gravity{p.gravity[0], p.gravity[1], p.gravity[2]};
+    const math::Vec3 gravity = nkops::ResolveEnvGravity(data, env, p.gravity);
     const math::Vec3 offset = second_order ? (start - before) * (1.0f / 3.0f) : math::Vec3{};
     const math::Vec3 inertial = second_order
         ? velocity + (velocity - earlier) * (1.0f / 3.0f) + gravity * ht

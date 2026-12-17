@@ -24,7 +24,6 @@ TRACKED_BASELINE: dict[str, str] = {
     "src/c_abi/cuda_interop.cpp": "C ABI CUDA stream/event interop wrapper",
     "src/c_abi/device.cpp": "C ABI CUDA device selection wrapper",
     "src/c_abi/error.cpp": "C ABI CUDA error-code translation",
-    "src/c_abi/noise.cpp": "C ABI domain randomization host upload path",
     "src/codegen/generated/featherstone_contact_adjoint.cuh": "Generated test-only adjoint kernel header",
     "src/codegen/generated/maximal_contact_adjoint.cuh": "Generated test-only adjoint kernel header",
     "src/codegen/generated/maximal_drive_adjoint.cuh": "Generated test-only adjoint kernel header",

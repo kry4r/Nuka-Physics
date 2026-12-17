@@ -189,6 +189,7 @@ struct System {
     uint32_t packed_stride = 0;
     Vec3* strips = nullptr;
     uint32_t strip_stride = 0;
+    const uint32_t* step_control_block = nullptr;
 
     __device__ Point& PointAt(uint32_t id) const {
         extern __shared__ __align__(8) unsigned char pal_points[];

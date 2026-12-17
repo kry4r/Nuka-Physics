@@ -20,8 +20,11 @@ __global__ void BodyIntegrateVelocityKernel(math::Vec3* body_linear_velocity,
                                       const math::Transform* body_inertial_frame,
                                       const math::Vec3* body_inv_inertia,
                                       math::SymmetricMat3* body_world_inv_inertia,
+                                      const uint32_t* step_control_block,
+                                      const math::Vec3* env_gravity,
+                                      uint32_t bodies_per_env,
                                       uint32_t total_body_count,
-                                      math::Vec3 gravity,
+                                      math::Vec3 fallback_gravity,
                                       float dt, uint32_t clear_forces) {
     const uint32_t body = blockIdx.x * blockDim.x + threadIdx.x;
     if (body >= total_body_count) {
@@ -39,6 +42,9 @@ __global__ void BodyIntegrateVelocityKernel(math::Vec3* body_linear_velocity,
     }
     body_world_inv_inertia[body] = BodyWorldInverseInertia(
         body_pose[body], body_inertial_frame[body], body_inv_inertia[body]);
+    const uint32_t env = bodies_per_env > 0u ? body / bodies_per_env : 0u;
+    const math::Vec3 gravity =
+        ResolveEnvGravity(step_control_block, env_gravity, env, fallback_gravity);
     body_linear_velocity[body] +=
         (gravity * (1.0f - body_gravity_compensation[body]) + force * body_inv_mass[body]) * dt;
     body_angular_velocity[body] += body_world_inv_inertia[body].Multiply(torque) * dt;
@@ -129,8 +135,8 @@ Status OpIntegrateVelocity(const ModelView& model, const DataView& data,
                    static_cast<const float*>(data.body_inv_mass),
                    static_cast<const float*>(data.body_gravity_compensation),
                    data.body_pose, data.body_inertial_frame, data.body_inv_inertia,
-                   data.body_world_inv_inertia,
-                   p->total_body_count, gravity, p->dt, p->clear_body_forces);
+                   data.body_world_inv_inertia, data.step_control_block, data.env_gravity,
+                   p->bodies_per_env, p->total_body_count, gravity, p->dt, p->clear_body_forces);
     }
     return LaunchOk(stream);
 }
