@@ -1,11 +1,13 @@
 // CUDA dispatch and graph replay share the backend execution stream.
 // Graph capture maps physical resource dependencies to owned streams.
 
+#include "nk/solve/nk_row.hpp"
 #include "phi/backend_cuda/cuda_internal.cuh"
 #include "phi/op_access.hpp"
 #include "phi/backend_cuda/launch.cuh"
-#include "phi/backend_cuda/ops/nk_op_registrations.cuh"
-#include "phi/backend_cuda/ops/registry.cuh"
+#include "phi/backend_cuda/common/nk_op_registrations.cuh"
+#include "phi/backend_cuda/common/registry.cuh"
+#include "phi/backend_cuda/solver/solver_iface.cuh"
 
 #include <cstdio>
 #include <cstdlib>
@@ -589,6 +591,7 @@ void DeviceGetMemoryImpl(Device* d, size_t* free_b, size_t* total_b) {
 Backend* DeviceInitBackendImpl(Device* d, const char* /*params_json*/) {
     CudaDevice* cd = AsDevice(d);
     if (cudaSetDevice(cd->device_id) != cudaSuccess) return nullptr;
+    (void)solver::InitCudaSolvers(cd->device_id);
 
     auto* cb = new CaptureBackend{};
     cb->iface     = &kCudaBackendI;
@@ -631,6 +634,74 @@ bool DeviceSupportsOpImpl(Device* /*d*/, NkOp op) {
     return GetCudaOp(op) != nullptr;
 }
 
+Status DeviceQueryWorkspaceImpl(Device* d, NkOp op, const void* params, WorkspaceRequirements* out) {
+    if (d == nullptr || out == nullptr) return Status::InvalidArgument;
+    *out = {};
+    if (params == nullptr) return Status::Ok;
+    switch (op) {
+        case NkOp::BlockDescentSolve: {
+            const auto* p = static_cast<const BlockDescentSolveParams*>(params);
+            const auto* algo = solver::ResolveCudaSolver(static_cast<nk::NkSolverId>(p->solver_id));
+            if (algo == nullptr) return Status::Unsupported;
+            out->scratch_bytes = algo->query_scratch_words(*p) * sizeof(uint32_t);
+            return Status::Ok;
+        }
+        case NkOp::LbvhBuild: {
+            const auto* p = static_cast<const LbvhBuildParams*>(params);
+            out->scratch_bytes = LbvhSortScratchBytes(p->env_count, p->bodies_per_env);
+            return Status::Ok;
+        }
+        case NkOp::LbvhQueryPairs: {
+            const auto* p = static_cast<const LbvhQueryPairsParams*>(params);
+            const uint32_t slots = p->env_count * p->rigid_slot_cap;
+            out->scratch_bytes = PairSortScratchBytes(slots, p->env_count);
+            return Status::Ok;
+        }
+        case NkOp::NarrowphaseSdf: {
+            const auto* p = static_cast<const NarrowphaseSdfParams*>(params);
+            out->scratch_bytes = PairSampleChunkWords(*p) * sizeof(uint32_t);
+            return Status::Ok;
+        }
+        case NkOp::ContactWarmStart: {
+            const auto* p = static_cast<const ContactWarmStartParams*>(params);
+            const uint32_t points = p->env_count * p->slot_count * nk::kPairDrivenPtsPerSlot;
+            out->scratch_bytes = ContactCacheScratchBytes(points, p->env_count);
+            return Status::Ok;
+        }
+        case NkOp::OgcDetect: {
+            const auto* p = static_cast<const OgcDetectParams*>(params);
+            out->scratch_bytes = OgcOrderScratchBytes(p->slot_capacity, p->env_count);
+            return Status::Ok;
+        }
+        case NkOp::ReadoutContactWrench: {
+            const auto* p = static_cast<const ReadoutContactWrenchParams*>(params);
+            out->scratch_bytes = ContactIndexScratchBytes(p->env_count * p->rows_per_env, p->env_count);
+            return Status::Ok;
+        }
+        case NkOp::AssembleRows: {
+            const auto* p = static_cast<const AssembleRowsParams*>(params);
+            out->thread_stack_bytes = ArticulationThreadStackBytes(p->max_dof);
+            return Status::Ok;
+        }
+        case NkOp::MpmPredict:
+        case NkOp::MpmExchange:
+        case NkOp::MpmCommit: {
+            const auto* p = static_cast<const MpmParams*>(params);
+            const uint32_t ppe = p->particles_per_env == 0u ? p->particle_count : p->particles_per_env;
+            const uint32_t mpm_pe = p->mpm_particles_per_env == 0u ? ppe : p->mpm_particles_per_env;
+            out->scratch_bytes = MpmSortScratchBytes(
+                mpm_pe * p->env_count, p->nodes_per_env * p->env_count,
+                uint64_t{p->bodies_per_env} + p->particle_surfaces_per_env,
+                uint64_t{p->contact_capacity} * p->env_count,
+                (uint64_t{p->bodies_per_env} + nk::kMpmBoundaryCount) * p->env_count,
+                uint64_t{p->stress_cells_per_env} * p->env_count);
+            return Status::Ok;
+        }
+        default:
+            return Status::Ok;
+    }
+}
+
 const DeviceI kCudaDeviceI = {
     /*get_name             =*/ &DeviceGetNameImpl,
     /*get_memory           =*/ &DeviceGetMemoryImpl,
@@ -638,6 +709,7 @@ const DeviceI kCudaDeviceI = {
     /*get_buffer_type      =*/ &DeviceGetBufferTypeImpl,
     /*get_host_buffer_type =*/ &DeviceGetHostBufferTypeImpl,
     /*supports_op          =*/ &DeviceSupportsOpImpl,
+    /*query_workspace      =*/ &DeviceQueryWorkspaceImpl,
 };
 
 // ---------------------------------------------------------------------------
@@ -708,7 +780,7 @@ Device* RegistryGetDeviceImpl(RegistryEntry* r, size_t i) {
 }
 
 void* RegistryGetProcAddressImpl(RegistryEntry*, const char* /*name*/) {
-    return nullptr;  // no extensions in M1
+    return nullptr;
 }
 
 const RegistryEntryI kCudaRegistryEntryI = {
