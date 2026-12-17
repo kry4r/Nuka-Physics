@@ -202,16 +202,30 @@ __device__ inline bool PositionHead(const System& a, const Data& data, Head& h) 
     const auto& p = a.p;
     const bool cached = (h.hflags & kHeadCached) != 0;
     if (cached && !(h.hflags & kHeadPosEligible)) return false;
+    bool bilateral = (h.hflags & kHeadBilateral) != 0;
     bool speculative = (h.hflags & kHeadSpeculative) != 0;
-    if (cached && !speculative && data.row_penetration[h.slot] <= p.position_slop && !data.lambda[h.slot])
+    if (cached && !bilateral && !speculative &&
+        data.row_penetration[h.slot] <= p.position_slop && !data.lambda[h.slot])
         return false;
     const auto& row = a.rows[h.slot];
     if (!cached) {
         const uint32_t excluded = flags::kBlockTangent | flags::kVelocityOnly |
                                   flags::kMuJoCo | flags::kMaterialBlock;
-        if ((row.flags & excluded) || !(row.flags & (flags::kContactNormal | flags::kJointLimit))) return false;
+        if ((row.flags & excluded) ||
+            !(row.flags & (flags::kContactNormal | flags::kJointLimit | flags::kBilateralLoop)))
+            return false;
+        bilateral = (row.flags & flags::kBilateralLoop) != 0;
         speculative = (row.flags & flags::kSpeculative) != 0;
-        if (!speculative && data.row_penetration[h.slot] <= p.position_slop && !data.lambda[h.slot]) return false;
+        if (!bilateral && !speculative &&
+            data.row_penetration[h.slot] <= p.position_slop && !data.lambda[h.slot])
+            return false;
+    }
+    if (bilateral) {
+        const float err = data.row_penetration[h.slot];
+        const float raw = -p.loop_position_beta * err / p.dt;
+        h.rhs.x = fmaxf(-p.position_max_velocity, fminf(p.position_max_velocity, raw));
+        h.hflags |= kHeadPosition | kHeadBilateral;
+        return fabsf(err) > p.loop_position_slop;
     }
     const float slop = speculative ? 0 : p.position_slop;
     const auto bias = PositionRowBias<HasPoints>(data, p, a.s, row, h.slot, slop);

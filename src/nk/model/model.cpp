@@ -371,6 +371,9 @@ uint64_t ModelCapacities::ElementCount(FieldId id) const {
         if (id == FieldId::Heights) {
             return static_cast<uint64_t>(max_heightfield_cells);
         }
+        if (id == FieldId::LoopConstraints) {
+            return static_cast<uint64_t>(bilateral_loop_count_per_env);
+        }
         // LBVH per-env Karras tree: (2N-1) nodes/env (N = bodies_per_env), 9 f32
         // lanes/node, env_count envs. The kernel strides by env*(2N-1) so the
         // array MUST be env_count*(2N-1) nodes (the prior per:body N-node sizing
@@ -1151,6 +1154,15 @@ void Model::StageModelField(FieldId id, const Segment& seg,
             }
             break;
         }
+        case FieldId::LoopConstraints: {
+            if (!loop_constraints.empty()) {
+                const size_t n = std::min(
+                    loop_constraints.size(),
+                    static_cast<size_t>(capacities.bilateral_loop_count_per_env));
+                std::memcpy(dst, loop_constraints.data(), n * sizeof(LoopConstraintDesc));
+            }
+            break;
+        }
         default:
             // Unpopulated model sections: deterministic 0.
             break;
@@ -1279,6 +1291,7 @@ void BindModelPointer(phi::ModelView& v, FieldId id, void* p) {
         case FieldId::VbdCoarseChildOffsets: v.vbd_coarse_child_offsets = static_cast<uint32_t*>(p); break;
         case FieldId::VbdCoarseChildren:     v.vbd_coarse_children = static_cast<uint32_t*>(p); break;
         case FieldId::VbdCoarseChildWeights: v.vbd_coarse_child_weights = static_cast<float*>(p); break;
+        case FieldId::LoopConstraints:       v.loop_constraints = static_cast<uint32_t*>(p); break;
         default: break;  // a data-owned field id: not a ModelView member.
     }
 }
@@ -1655,6 +1668,64 @@ phi::Status Model::ValidateTopology(std::string* reason) const {
             v[2] >= cap.particles_per_env || v[0] == v[1] || v[0] == v[2] || v[1] == v[2] ||
             !std::isfinite(p.aero_tri_area[t]) || p.aero_tri_area[t] < 0.0f)
             return reject(Status::InvalidArgument, "invalid aerodynamic triangle indices or area");
+    }
+    if (!std::isfinite(loop_position_beta) || loop_position_beta < 0.0f ||
+        !std::isfinite(loop_position_slop) || loop_position_slop < 0.0f ||
+        !std::isfinite(loop_position_reg) || loop_position_reg < 0.0f)
+        return reject(Status::InvalidArgument, "loop position parameters must be finite and nonnegative");
+    if (loop_constraints.size() != cap.bilateral_loop_count_per_env)
+        return reject(Status::InvalidArgument, "loop constraint count disagrees with capacity");
+    if (cap.bilateral_loop_count_per_env == 0u && cap.bilateral_loop_rows_per_env != 0u)
+        return reject(Status::InvalidArgument, "loop row capacity set without loop constraints");
+    auto finite_vec3 = [](const math::Vec3& v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    auto finite_xform = [&](const math::Transform& tf) {
+        return finite_vec3(tf.position) && std::isfinite(tf.rotation.w) &&
+               std::isfinite(tf.rotation.x) && std::isfinite(tf.rotation.y) &&
+               std::isfinite(tf.rotation.z);
+    };
+    for (const LoopConstraintDesc& d : loop_constraints) {
+        const auto kind = static_cast<LoopConstraintKind>(d.type);
+        const uint32_t expected_rows = LoopConstraintRowCount(kind);
+        if (expected_rows == 0u || d.row_count != expected_rows ||
+            uint64_t{d.row_offset} + d.row_count > cap.bilateral_loop_rows_per_env)
+            return reject(Status::InvalidArgument, "invalid loop constraint type or row span");
+        if (d.law_source > static_cast<uint8_t>(constraint::LawSource::MuJoCo))
+            return reject(Status::InvalidArgument, "invalid loop constraint law source");
+        if (!finite_xform(d.frame_a) || !finite_xform(d.frame_b) ||
+            !finite_vec3(d.axis_a) || !finite_vec3(d.axis_b) ||
+            !std::isfinite(d.rest_length) || d.rest_length < 0.0f ||
+            !std::isfinite(d.torquescale) || !(d.torquescale > 0.0f) ||
+            !std::isfinite(d.regularization) || d.regularization < 0.0f ||
+            !std::isfinite(d.solref[0]) || !std::isfinite(d.solref[1]))
+            return reject(Status::InvalidArgument, "loop constraint parameters must be finite and valid");
+        for (float v : d.solimp)
+            if (!std::isfinite(v))
+                return reject(Status::InvalidArgument, "loop constraint solimp must be finite");
+        auto check_side = [&](uint32_t side_kind, uint32_t idx, uint32_t art) {
+            if (side_kind == kNkSideStatic) return idx == ~0u;
+            if (side_kind == kNkSideRigid) return idx < cap.bodies_per_env;
+            if (side_kind == kNkSideArtic) return idx < cap.links_per_env && art < cap.articulations_per_env;
+            return false;
+        };
+        if (!check_side(d.side_a_kind, d.side_a_index, d.side_a_artic) ||
+            !check_side(d.side_b_kind, d.side_b_index, d.side_b_artic))
+            return reject(Status::InvalidArgument, "invalid loop constraint endpoint");
+        if ((d.flags & loop_flags::kActive) != 0u) {
+            if (d.side_a_kind == kNkSideStatic && d.side_b_kind == kNkSideStatic)
+                return reject(Status::InvalidArgument, "active loop constraint cannot join two static sides");
+            if (d.side_a_kind == d.side_b_kind && d.side_a_index == d.side_b_index &&
+                (d.side_a_kind != kNkSideArtic || d.side_a_artic == d.side_b_artic))
+                return reject(Status::InvalidArgument, "active loop constraint cannot self-attach");
+        }
+        if (d.side_a_kind == kNkSideArtic && d.side_b_kind == kNkSideArtic &&
+            d.side_a_artic == d.side_b_artic) {
+            const uint32_t art_links = d.side_a_artic < a.articulation_link_count.size()
+                ? a.articulation_link_count[d.side_a_artic] : cap.links_per_env;
+            if (d.lca_local_link >= art_links)
+                return reject(Status::InvalidArgument, "invalid intra-articulation loop LCA link");
+        }
     }
     return ValidateVertexBlocks(reason);
 }
@@ -2081,6 +2152,10 @@ void MoveModelMembers(Model& dst, Model&& src) {
     dst.body_collidable_body = std::move(src.body_collidable_body);
     dst.heightfields = std::move(src.heightfields);
     dst.heightfield_heights = std::move(src.heightfield_heights);
+    dst.loop_constraints = std::move(src.loop_constraints);
+    dst.loop_position_beta = src.loop_position_beta;
+    dst.loop_position_slop = src.loop_position_slop;
+    dst.loop_position_reg = src.loop_position_reg;
     // MLS-MPM material table: MISSING here dropped it on every move, so the World
     // seed guard saw an empty table and skipped staging it (device table all-zero).
     dst.mpm_materials = std::move(src.mpm_materials);

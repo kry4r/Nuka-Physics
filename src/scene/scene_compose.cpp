@@ -172,6 +172,15 @@ SceneIR Compose(const SceneIR& base, const SceneIR& addon,
         pair.geom2 = RemapId(pair.geom2, shape_off);
         out.AddContactPair(pair);
     }
+    for (const LoopConstraintRecord& src : addon.LoopConstraints()) {
+        LoopConstraintRecord rec = src;
+        rec.name = PrefixName(addon_name_prefix, rec.name);
+        rec.body_a = RemapId(rec.body_a, body_off);
+        rec.body_b = RemapId(rec.body_b, body_off);
+        if (src.body_a == kInvalidBody) rec.frame_a = placement * rec.frame_a;
+        if (src.body_b == kInvalidBody) rec.frame_b = placement * rec.frame_b;
+        out.AddLoopConstraint(std::move(rec));
+    }
 
     for (const MediaRecord& src : addon.Media()) {
         MediaRecord rec = src;

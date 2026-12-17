@@ -16,6 +16,7 @@
 #include "nk/readout/physics_diagnostics.hpp"
 #include "nk/readout/interval_state.hpp"
 #include "nk/solve/nk_row.hpp"
+#include "nk/solve/solver_contract.hpp"
 
 namespace nuka::nk {
 
@@ -76,28 +77,52 @@ World::World(Model model, uint32_t env_count, phi::Device* device,
     }
     const uint64_t rigid_rows =
         ComputeRigidContactCapacity(model_).RowsForSlots(control_cap.max_contacts_per_env - point_slots);
-    const uint64_t row_count =
-        rigid_rows +
-        point_slots * kPairDrivenParticleRowsPerSlot + control_cap.joint_limit_rows_per_env +
-        control_cap.joint_friction_rows_per_env + drive_rows +
-        uint64_t{control_cap.mpm_stress_cells_per_env} * kMpmStressRowsPerCell;
-    if (row_count > std::numeric_limits<uint32_t>::max()) {
+    const uint64_t particle_contact_rows = point_slots * kPairDrivenParticleRowsPerSlot;
+    const uint64_t material_rows = uint64_t{control_cap.mpm_stress_cells_per_env} * kMpmStressRowsPerCell;
+    if (rigid_rows > std::numeric_limits<uint32_t>::max() ||
+        particle_contact_rows > std::numeric_limits<uint32_t>::max() ||
+        material_rows > std::numeric_limits<uint32_t>::max()) {
+        creation_status_ = phi::Status::InvalidArgument;
+        creation_error_ = "row band capacity exceeds u32";
+        return;
+    }
+    RowBandCounts row_counts{};
+    row_counts.contact_rigid = static_cast<uint32_t>(rigid_rows);
+    row_counts.contact_particle = static_cast<uint32_t>(particle_contact_rows);
+    row_counts.joint_limit = control_cap.joint_limit_rows_per_env;
+    row_counts.joint_friction = control_cap.joint_friction_rows_per_env;
+    row_counts.joint_drive = drive_rows;
+    row_counts.bilateral_loop = control_cap.bilateral_loop_rows_per_env;
+    row_counts.material_stress = static_cast<uint32_t>(material_rows);
+    RowBandLayout row_layout{};
+    if (!ComputeRowBandLayout(row_counts, &row_layout)) {
         creation_status_ = phi::Status::InvalidArgument;
         creation_error_ = "actuator row capacity is invalid";
         return;
     }
+    const uint64_t row_count = row_layout.total_rows_per_env;
     control_cap.rigid_contact_rows_per_env = static_cast<uint32_t>(rigid_rows);
     const RigidContactCapacity distinct = DistinctOwnerContactCapacity(model_);
     const bool multiple_owners = control_cap.particles_per_env > 0u || distinct.CandidateCount() > 0u;
+    uint64_t distinct_loop_rows = 0u;
+    bool needs_chain_b_loop = false;
+    for (const LoopConstraintDesc& lc : model_.loop_constraints) {
+        const bool same_artic = lc.side_a_kind == kNkSideArtic && lc.side_b_kind == kNkSideArtic &&
+                                lc.side_a_artic == lc.side_b_artic;
+        if (lc.side_a_kind != kNkSideStatic && lc.side_b_kind != kNkSideStatic && !same_artic)
+            distinct_loop_rows += lc.row_count;
+        if (lc.side_b_kind == kNkSideArtic && !same_artic)
+            needs_chain_b_loop = true;
+    }
     control_cap.distinct_owner_rows_per_env = static_cast<uint32_t>(
         distinct.RowsForSlots(std::min(control_cap.max_contacts_per_env - point_slots, distinct.CandidateCount())) +
-        (multiple_owners ? point_slots * kPairDrivenParticleRowsPerSlot : 0u));
+        (multiple_owners ? particle_contact_rows : 0u) + distinct_loop_rows);
     control_cap.max_rows_per_env = std::max(control_cap.max_rows_per_env, static_cast<uint32_t>(row_count));
     control_cap.joint_drive_rows_per_env = drive_rows;
     control_cap.inverse_dynamics_controls =
         model_.drive_mode == static_cast<uint32_t>(phi::ArticulationControlMode::ComputedTorque) ||
         model_.drive_mode == static_cast<uint32_t>(phi::ArticulationControlMode::Osc);
-    control_cap.articulated_contact_pairs = ArticulatedContactPairs(model_);
+    control_cap.articulated_contact_pairs = ArticulatedContactPairs(model_) || needs_chain_b_loop;
     if (control_cap.mpm_grid_nodes_per_env > 0u || control_cap.ogc_contacts_per_env > 0u) {
         const uint32_t surfaces = control_cap.particle_surfaces_per_env > 0u
             ? control_cap.mpm_contact_capacity_per_env : 0u;

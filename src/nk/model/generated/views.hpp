@@ -143,6 +143,7 @@ struct ModelView {
     uint32_t* particle_surface_neighbour_offsets = nullptr;  // per:scalar arena:persistent owner:model count:particles_per_env+1
     uint32_t* particle_surface_neighbours = nullptr;  // per:scalar arena:persistent owner:model count:particle_surface_neighbours_per_env
     uint32_t* joint_actuator_gravity_compensation = nullptr;  // per:link arena:persistent owner:model
+    uint32_t* loop_constraints = nullptr;  // per:scalar arena:persistent owner:model elem:40 count:bilateral_loop_count_per_env
 };
 
 // Data-owned, mutable per-World state. Pointers index into the nk::Arena

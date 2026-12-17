@@ -540,6 +540,9 @@ struct AssembleRowsParams {
     uint32_t joint_limit_rows_per_env;
     uint32_t joint_friction_rows_per_env;
     uint32_t joint_drive_rows_per_env;
+    uint32_t bilateral_loop_count_per_env = 0u;
+    uint32_t bilateral_loop_rows_per_env = 0u;
+    uint32_t first_bilateral_loop_row_per_env = 0u;
     // Nonzero when articulation rows act on the reduced coordinates MimicReduce prepared.
     uint32_t mimic_couplings_per_env;
     // Rigid slots use their manifold row ranges; the compact tail reserves one point.
@@ -605,6 +608,10 @@ struct BlockDescentSolveParams {
     float position_beta = 0.0f;
     float position_slop = 0.0f;
     float position_max_velocity = 0.0f;
+    uint32_t bilateral_loop_rows_per_env = 0u;
+    float loop_position_beta = 0.8f;
+    float loop_position_slop = 1.0e-7f;
+    float loop_position_reg = 1.0e-7f;
     // An env stops sweeping once its largest residual class falls below this velocity or `iterations` run.
     float velocity_tolerance = kDefaultVelocityTolerance;
     // Sweeps per env solver_sweep_trace holds when the telemetry samples sweeps; later sweeps go untraced.

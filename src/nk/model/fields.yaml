@@ -905,3 +905,6 @@ fields:
   - {name: joint_actuator_gravity_compensation, dtype: u32, per: link, arena: persistent, owner: model}
   - {name: joint_gravity_force, dtype: f32, per: link, arena: scratch, owner: data, flags: [readout]}
   - {name: energy_joint_start_angular_velocity, dtype: vec3, per: link, arena: scratch, owner: data}
+
+  # --- Kamino Bilateral Closed Loops ---
+  - {name: loop_constraints, dtype: u32, elem: 40, per: scalar, count: "bilateral_loop_count_per_env", arena: persistent, owner: model}

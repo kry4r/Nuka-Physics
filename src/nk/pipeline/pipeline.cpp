@@ -19,6 +19,7 @@
 #include "nk/readout/telemetry.hpp"
 #include "nk/solve/nk_row.hpp"
 #include "nk/solve/point_endpoint.hpp"
+#include "nk/solve/solver_contract.hpp"
 #include "sensor/state_bank.hpp"
 
 namespace nuka::nk {
@@ -274,6 +275,15 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         cap.rigid_contact_rows_per_env +
         (particle_reserve + cap.ogc_contacts_per_env +
          cap.mpm_contact_capacity_per_env) * kPairDrivenParticleRowsPerSlot;
+    RowBandCounts row_counts{};
+    row_counts.contact_rigid = contact_rows_per_env;
+    row_counts.joint_limit = cap.joint_limit_rows_per_env;
+    row_counts.joint_friction = cap.joint_friction_rows_per_env;
+    row_counts.joint_drive = cap.joint_drive_rows_per_env;
+    row_counts.bilateral_loop = cap.bilateral_loop_rows_per_env;
+    row_counts.material_stress = cap.mpm_stress_cells_per_env * kMpmStressRowsPerCell;
+    RowBandLayout row_layout{};
+    if (!ComputeRowBandLayout(row_counts, &row_layout)) return phi::Status::InvalidArgument;
     // The per-ARTICULATION contact-slot stride the contact detection/assembly/solve
     // share, DATA-DRIVEN from the cooked geometry: the cook sizes max_contacts_per_env
     // from the collidable count, so the stride is the per-articulation quotient
@@ -489,6 +499,10 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
     p_block_descent_.position_beta = cfg.pos_beta;
     p_block_descent_.position_slop = cfg.pos_slop;
     p_block_descent_.position_max_velocity = model.baumgarte_max_velocity;
+    p_block_descent_.bilateral_loop_rows_per_env = cap.bilateral_loop_rows_per_env;
+    p_block_descent_.loop_position_beta = model.loop_position_beta;
+    p_block_descent_.loop_position_slop = model.loop_position_slop;
+    p_block_descent_.loop_position_reg = model.loop_position_reg;
     p_block_descent_.velocity_tolerance = phi::kDefaultVelocityTolerance;
     const char* velocity_tolerance = std::getenv("NUKA_SOLVER_VEL_TOLERANCE");
     if (velocity_tolerance != nullptr) {
@@ -502,7 +516,7 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
     p_block_descent_.incidence_per_env =
         2u * (uint64_t{cap.rigid_contact_rows_per_env} / (1u + kPairDrivenTangentRowsPerPt) +
               particle_reserve + cap.joint_limit_rows_per_env + cap.joint_friction_rows_per_env +
-              cap.joint_drive_rows_per_env) +
+              cap.joint_drive_rows_per_env + cap.bilateral_loop_rows_per_env) +
         uint64_t{cap.ogc_contacts_per_env} * 2u * kTriangleEndpointTerms +
         uint64_t{cap.mpm_contact_capacity_per_env} * (kMpmStencilNodes + kTriangleEndpointTerms) +
         uint64_t{cap.mpm_stress_cells_per_env} * kMpmStencilNodes;
@@ -868,6 +882,10 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         p_assemble_.joint_limit_rows_per_env = cap.joint_limit_rows_per_env;
         p_assemble_.joint_friction_rows_per_env = cap.joint_friction_rows_per_env;
         p_assemble_.joint_drive_rows_per_env = cap.joint_drive_rows_per_env;
+        p_assemble_.bilateral_loop_count_per_env = cap.bilateral_loop_count_per_env;
+        p_assemble_.bilateral_loop_rows_per_env = cap.bilateral_loop_rows_per_env;
+        p_assemble_.first_bilateral_loop_row_per_env =
+            row_layout.Offset(RowFamily::BilateralLoop);
         p_assemble_.mimic_couplings_per_env = mimic_couplings;
         // Layout follows the slot provider, not the particle solver mode: rigid
         // candidates are 4-point manifolds, the reserved sphere-particle tail is

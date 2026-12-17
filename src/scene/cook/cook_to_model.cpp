@@ -25,6 +25,7 @@ void SetRowCapacity(nk::ModelCapacities& cap, uint64_t contact_rows) {
     counts.joint_limit = cap.joint_limit_rows_per_env;
     counts.joint_friction = cap.joint_friction_rows_per_env;
     counts.joint_drive = cap.joint_drive_rows_per_env;
+    counts.bilateral_loop = cap.bilateral_loop_rows_per_env;
     counts.material_stress = static_cast<uint32_t>(material_rows);
     nk::RowBandLayout layout{};
     if (!nk::ComputeRowBandLayout(counts, &layout)) {

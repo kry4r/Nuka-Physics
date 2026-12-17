@@ -877,6 +877,29 @@ if(CMAKE_CUDA_COMPILER)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
         PROPERTIES LABELS "full")
 
+    add_executable(nuka_kamino_loop_test
+        scenario/test_kamino_closed_loop.cpp
+    )
+    add_dependencies(nuka_kamino_loop_test nuka_codegen)
+    target_include_directories(nuka_kamino_loop_test
+        PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(nuka_kamino_loop_test
+        PRIVATE
+            nuka_scene_cook
+            nuka_nk
+            nuka_phi2
+            nuka_solver
+            nuka_constraint
+            nuka_runtime
+            nuka_cooker
+            nuka_core
+            nuka_phi
+            GTest::gtest_main
+    )
+    gtest_discover_tests(nuka_kamino_loop_test
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        PROPERTIES LABELS "fast_full")
+
     add_executable(nuka_contact_identity_cuda_test
         scenario/pairdriven_narrowphase.cpp
     )
