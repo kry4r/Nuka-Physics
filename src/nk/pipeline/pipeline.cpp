@@ -281,9 +281,11 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
     row_counts.joint_friction = cap.joint_friction_rows_per_env;
     row_counts.joint_drive = cap.joint_drive_rows_per_env;
     row_counts.bilateral_loop = cap.bilateral_loop_rows_per_env;
+    row_counts.spatial_tendon = cap.spatial_tendon_rows_per_env;
     row_counts.material_stress = cap.mpm_stress_cells_per_env * kMpmStressRowsPerCell;
     RowBandLayout row_layout{};
     if (!ComputeRowBandLayout(row_counts, &row_layout)) return phi::Status::InvalidArgument;
+    const uint32_t first_tendon_row = row_layout.Offset(RowFamily::SpatialTendon);
     // The per-ARTICULATION contact-slot stride the contact detection/assembly/solve
     // share, DATA-DRIVEN from the cooked geometry: the cook sizes max_contacts_per_env
     // from the collidable count, so the stride is the per-articulation quotient
@@ -356,6 +358,8 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         p.limit_rows = cap.joint_limit_rows_per_env;
         p.friction_rows = cap.joint_friction_rows_per_env;
         p.drive_rows = cap.joint_drive_rows_per_env;
+        p.spatial_tendon_rows = cap.spatial_tendon_rows_per_env;
+        p.spatial_tendons_per_env = cap.spatial_tendons_per_env;
         p.implicit_passive_damping = mujoco_damping ? 1u : 0u;
         p.has_aero = cap.aero_tris_per_env > 0u &&
             (model.particles.aero_drag_normal != 0.0f || model.particles.aero_drag_tangent != 0.0f);
@@ -516,7 +520,8 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
     p_block_descent_.incidence_per_env =
         2u * (uint64_t{cap.rigid_contact_rows_per_env} / (1u + kPairDrivenTangentRowsPerPt) +
               particle_reserve + cap.joint_limit_rows_per_env + cap.joint_friction_rows_per_env +
-              cap.joint_drive_rows_per_env + cap.bilateral_loop_rows_per_env) +
+              cap.joint_drive_rows_per_env + cap.bilateral_loop_rows_per_env +
+              cap.spatial_tendon_rows_per_env) +
         uint64_t{cap.ogc_contacts_per_env} * 2u * kTriangleEndpointTerms +
         uint64_t{cap.mpm_contact_capacity_per_env} * (kMpmStencilNodes + kTriangleEndpointTerms) +
         uint64_t{cap.mpm_stress_cells_per_env} * kMpmStencilNodes;
@@ -859,6 +864,21 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         add(phi::NkOp::MimicReduce, &p_mimic_reduce_);
     }
 
+    if (cap.spatial_tendons_per_env > 0u) {
+        p_eval_tendons_pre_.dt = cfg.dt;
+        p_eval_tendons_pre_.phase = 0u;
+        p_eval_tendons_pre_.env_count = env_count;
+        p_eval_tendons_pre_.spatial_tendons_per_env = cap.spatial_tendons_per_env;
+        p_eval_tendons_pre_.tendon_actuators_per_env = cap.tendon_actuators_per_env;
+        p_eval_tendons_pre_.max_dof = max_dof;
+        p_eval_tendons_pre_.articulations_per_env = artics_per_env;
+        p_eval_tendons_pre_.base_link_count = base_link_count;
+        p_eval_tendons_pre_.bodies_per_env = cap.bodies_per_env;
+        p_eval_tendons_pre_.rows_per_env = cap.max_rows_per_env;
+        p_eval_tendons_pre_.first_tendon_row = first_tendon_row;
+        add(phi::NkOp::EvaluateSpatialTendons, &p_eval_tendons_pre_);
+    }
+
     if (has_contacts) {
         p_assemble_.grid_nodes_per_env = cap.mpm_grid_nodes_per_env;
         p_assemble_.point_endpoints_per_env = cap.point_endpoints_per_env;
@@ -908,6 +928,11 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         p_assemble_.position_pass =
             (family == phi::kContactFamilyPairDriven && cfg.pos_iters > 0u) ? 1u : 0u;
         p_assemble_.vertex_blocks = vertex_blocks;
+        p_assemble_.spatial_tendons_per_env = cap.spatial_tendons_per_env;
+        p_assemble_.tendon_actuators_per_env = cap.tendon_actuators_per_env;
+        p_assemble_.spatial_tendon_rows_per_env = cap.spatial_tendon_rows_per_env;
+        p_assemble_.first_tendon_row = first_tendon_row;
+        p_assemble_.articulations_per_env = artics_per_env;
         if constexpr (family == phi::kContactFamilyPairDriven) {
             p_warm_start_prepare_.phase = 0u;
             p_warm_start_prepare_.env_count = env_count;
@@ -946,6 +971,12 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         p_readout_drives_.first_drive_row = contact_rows_per_env +
             cap.joint_limit_rows_per_env + cap.joint_friction_rows_per_env;
         add(phi::NkOp::ReadoutDrives, &p_readout_drives_);
+    }
+
+    if (cap.spatial_tendons_per_env > 0u && cap.spatial_tendon_rows_per_env > 0u) {
+        p_eval_tendons_readout_ = p_eval_tendons_pre_;
+        p_eval_tendons_readout_.phase = 1u;
+        add(phi::NkOp::EvaluateSpatialTendons, &p_eval_tendons_readout_);
     }
 
     if (mujoco_damping) {
@@ -996,6 +1027,12 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         add(phi::NkOp::FkLinkVelocities, &p_fk_velocity_);
     }
     if (has_bodies) add(phi::NkOp::SyncLinkBodyPose, &p_sync_body_pose_);
+
+    if (cap.spatial_tendons_per_env > 0u) {
+        p_eval_tendons_post_ = p_eval_tendons_pre_;
+        p_eval_tendons_post_.phase = 0u;
+        add(phi::NkOp::EvaluateSpatialTendons, &p_eval_tendons_post_);
+    }
 
     energy(EnergyStage::End);
 

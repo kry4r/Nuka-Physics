@@ -761,6 +761,7 @@ if(CMAKE_CUDA_COMPILER)
         phi/backend_cuda/dynamics/rigid_integrate.cu
         phi/backend_cuda/dynamics/crba.cu
         phi/backend_cuda/dynamics/sync_body_pose.cu
+        phi/backend_cuda/dynamics/spatial_tendons.cu
     )
     add_library(nuka_phi2_cuda_collision OBJECT
         phi/backend_cuda/collision/broadphase.cu
@@ -774,6 +775,7 @@ if(CMAKE_CUDA_COMPILER)
         phi/backend_cuda/assembly/assemble_contacts.cu
         phi/backend_cuda/assembly/assemble_joints.cu
         phi/backend_cuda/assembly/assemble_loops.cu
+        phi/backend_cuda/assembly/assemble_tendons.cu
         phi/backend_cuda/assembly/assemble_warmstart.cu
     )
     add_library(nuka_phi2_cuda_solver OBJECT

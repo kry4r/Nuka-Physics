@@ -17,6 +17,7 @@
 #include "math/transform.hpp"
 #include "math/symmetric_mat3.hpp"
 #include "collision/mesh_surface_types.hpp"
+#include "nk/model/spatial_tendon.hpp"
 #include "nk/solve/point_endpoint.hpp"
 #include "nk/solve/vertex_block.hpp"
 
@@ -144,6 +145,11 @@ struct ModelView {
     uint32_t* particle_surface_neighbours = nullptr;  // per:scalar arena:persistent owner:model count:particle_surface_neighbours_per_env
     uint32_t* joint_actuator_gravity_compensation = nullptr;  // per:link arena:persistent owner:model
     uint32_t* loop_constraints = nullptr;  // per:scalar arena:persistent owner:model elem:40 count:bilateral_loop_count_per_env
+    ::nuka::nk::TendonSiteDesc* tendon_sites = nullptr;  // per:scalar arena:persistent owner:model count:tendon_sites_count
+    ::nuka::nk::TendonWrapGeomDesc* tendon_wrap_geoms = nullptr;  // per:scalar arena:persistent owner:model count:tendon_wrap_geoms_count
+    ::nuka::nk::TendonPathItem* tendon_path_items = nullptr;  // per:scalar arena:persistent owner:model count:tendon_path_items_count
+    ::nuka::nk::TendonDesc* tendon_descs = nullptr;  // per:scalar arena:persistent owner:model count:spatial_tendons_per_env
+    ::nuka::nk::TendonActuatorDesc* tendon_actuators = nullptr;  // per:scalar arena:persistent owner:model count:tendon_actuators_per_env
 };
 
 // Data-owned, mutable per-World state. Pointers index into the nk::Arena
@@ -499,6 +505,15 @@ struct DataView {
     float* body_gravity_compensation = nullptr;  // per:body arena:persistent owner:data flags:[param]
     float* joint_gravity_force = nullptr;  // per:link arena:scratch owner:data flags:[readout]
     ::nuka::math::Vec3* energy_joint_start_angular_velocity = nullptr;  // per:link arena:scratch owner:data
+    float* tendon_invweight0 = nullptr;  // per:scalar arena:persistent owner:data count:spatial_tendons_per_env*env_count flags:[param]
+    float* tendon_ctrl = nullptr;  // per:scalar arena:persistent owner:data count:tendon_actuators_per_env*env_count flags:[param]
+    float* tendon_length = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count flags:[readout]
+    float* tendon_velocity = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count flags:[readout]
+    float* tendon_tension = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count flags:[readout]
+    float* tendon_act_force = nullptr;  // per:scalar arena:scratch owner:data count:tendon_actuators_per_env*env_count flags:[readout]
+    float* tendon_jacobian_a = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env
+    float* tendon_jacobian_b = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env
+    float* tendon_rigid_j = nullptr;  // per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*12
 };
 
 } // namespace nuka::phi

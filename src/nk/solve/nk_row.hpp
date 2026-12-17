@@ -55,6 +55,11 @@ inline constexpr uint32_t kMuJoCo = 1u << 11;
 inline constexpr uint32_t kPyramidal = 1u << 12;
 inline constexpr uint32_t kUnitArticColumn = 1u << 13;
 inline constexpr uint32_t kBilateralLoop = 1u << 14;
+inline constexpr uint32_t kTendonLimit = 1u << 15;
+inline constexpr uint32_t kTendonElastic = 1u << 16;
+inline constexpr uint32_t kTendonFriction = 1u << 17;
+inline constexpr uint32_t kTendonDrive = 1u << 18;
+inline constexpr uint32_t kTendon = kTendonLimit | kTendonElastic | kTendonFriction | kTendonDrive;
 }  // namespace nk_row_flags
 
 // Rigid points reserve four scalar edges; elliptic contacts occupy the first three axes.

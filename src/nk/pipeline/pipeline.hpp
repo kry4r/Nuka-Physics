@@ -128,6 +128,9 @@ private:
     phi::NarrowphaseHeightfieldParams p_np_hf_{};    // general contact H3 heightfield
     phi::NarrowphaseBodyParticleParams p_np_body_particle_{};  // body<->particle
     phi::NarrowphaseSdfParams         p_np_sdf_{};
+    phi::EvaluateSpatialTendonsParams p_eval_tendons_pre_{};
+    phi::EvaluateSpatialTendonsParams p_eval_tendons_readout_{};
+    phi::EvaluateSpatialTendonsParams p_eval_tendons_post_{};
     phi::AssembleRowsParams           p_assemble_{};
     phi::ContactWarmStartParams       p_warm_start_prepare_{};
     phi::ContactWarmStartParams       p_warm_start_commit_{};

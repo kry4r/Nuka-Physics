@@ -908,3 +908,18 @@ fields:
 
   # --- Kamino Bilateral Closed Loops ---
   - {name: loop_constraints, dtype: u32, elem: 40, per: scalar, count: "bilateral_loop_count_per_env", arena: persistent, owner: model}
+  # --- Spatial Tendons ---
+  - {name: tendon_sites, dtype: tendon_site, per: scalar, count: "tendon_sites_count", arena: persistent, owner: model}
+  - {name: tendon_wrap_geoms, dtype: tendon_wrap_geom, per: scalar, count: "tendon_wrap_geoms_count", arena: persistent, owner: model}
+  - {name: tendon_path_items, dtype: tendon_path_item, per: scalar, count: "tendon_path_items_count", arena: persistent, owner: model}
+  - {name: tendon_descs, dtype: tendon_desc, per: scalar, count: "spatial_tendons_per_env", arena: persistent, owner: model}
+  - {name: tendon_actuators, dtype: tendon_actuator, per: scalar, count: "tendon_actuators_per_env", arena: persistent, owner: model}
+  - {name: tendon_invweight0, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count", arena: persistent, owner: data, flags: [param]}
+  - {name: tendon_ctrl, dtype: f32, per: scalar, count: "tendon_actuators_per_env*env_count", arena: persistent, owner: data, flags: [param]}
+  - {name: tendon_length, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count", arena: scratch, owner: data, flags: [readout]}
+  - {name: tendon_velocity, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count", arena: scratch, owner: data, flags: [readout]}
+  - {name: tendon_tension, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count", arena: scratch, owner: data, flags: [readout]}
+  - {name: tendon_act_force, dtype: f32, per: scalar, count: "tendon_actuators_per_env*env_count", arena: scratch, owner: data, flags: [readout]}
+  - {name: tendon_jacobian_a, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count*dofs_per_env", arena: scratch, owner: data}
+  - {name: tendon_jacobian_b, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count*dofs_per_env", arena: scratch, owner: data}
+  - {name: tendon_rigid_j, dtype: f32, per: scalar, count: "spatial_tendons_per_env*env_count*12", arena: scratch, owner: data}

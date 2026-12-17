@@ -391,6 +391,15 @@ void BindDataPointer(phi::DataView& v, FieldId id, void* p) {
         case FieldId::TaskTarget:          v.task_target = static_cast<math::Vec3*>(p); break;
         case FieldId::TaskRotationTarget:  v.task_rotation_target = static_cast<math::Quat*>(p); break;
         case FieldId::TaskLocalPose:       v.task_local_pose = static_cast<math::Transform*>(p); break;
+        case FieldId::TendonInvweight0:    v.tendon_invweight0 = static_cast<float*>(p); break;
+        case FieldId::TendonCtrl:          v.tendon_ctrl = static_cast<float*>(p); break;
+        case FieldId::TendonLength:        v.tendon_length = static_cast<float*>(p); break;
+        case FieldId::TendonVelocity:      v.tendon_velocity = static_cast<float*>(p); break;
+        case FieldId::TendonTension:       v.tendon_tension = static_cast<float*>(p); break;
+        case FieldId::TendonActForce:      v.tendon_act_force = static_cast<float*>(p); break;
+        case FieldId::TendonJacobianA:     v.tendon_jacobian_a = static_cast<float*>(p); break;
+        case FieldId::TendonJacobianB:     v.tendon_jacobian_b = static_cast<float*>(p); break;
+        case FieldId::TendonRigidJ:        v.tendon_rigid_j = static_cast<float*>(p); break;
         default: break;  // model-owned field id: not a DataView member.
     }
 }

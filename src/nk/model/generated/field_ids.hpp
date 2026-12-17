@@ -471,6 +471,20 @@ enum class FieldId : uint16_t {
     JointGravityForce,  // joint_gravity_force (per:link arena:scratch owner:data flags:[readout])
     EnergyJointStartAngularVelocity,  // energy_joint_start_angular_velocity (per:link arena:scratch owner:data)
     LoopConstraints,  // loop_constraints (per:scalar arena:persistent owner:model elem:40 count:bilateral_loop_count_per_env)
+    TendonSites,  // tendon_sites (per:scalar arena:persistent owner:model count:tendon_sites_count)
+    TendonWrapGeoms,  // tendon_wrap_geoms (per:scalar arena:persistent owner:model count:tendon_wrap_geoms_count)
+    TendonPathItems,  // tendon_path_items (per:scalar arena:persistent owner:model count:tendon_path_items_count)
+    TendonDescs,  // tendon_descs (per:scalar arena:persistent owner:model count:spatial_tendons_per_env)
+    TendonActuators,  // tendon_actuators (per:scalar arena:persistent owner:model count:tendon_actuators_per_env)
+    TendonInvweight0,  // tendon_invweight0 (per:scalar arena:persistent owner:data count:spatial_tendons_per_env*env_count flags:[param])
+    TendonCtrl,  // tendon_ctrl (per:scalar arena:persistent owner:data count:tendon_actuators_per_env*env_count flags:[param])
+    TendonLength,  // tendon_length (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count flags:[readout])
+    TendonVelocity,  // tendon_velocity (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count flags:[readout])
+    TendonTension,  // tendon_tension (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count flags:[readout])
+    TendonActForce,  // tendon_act_force (per:scalar arena:scratch owner:data count:tendon_actuators_per_env*env_count flags:[readout])
+    TendonJacobianA,  // tendon_jacobian_a (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env)
+    TendonJacobianB,  // tendon_jacobian_b (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*dofs_per_env)
+    TendonRigidJ,  // tendon_rigid_j (per:scalar arena:scratch owner:data count:spatial_tendons_per_env*env_count*12)
     Count
 };
 
@@ -937,6 +951,20 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "joint_gravity_force",
     "energy_joint_start_angular_velocity",
     "loop_constraints",
+    "tendon_sites",
+    "tendon_wrap_geoms",
+    "tendon_path_items",
+    "tendon_descs",
+    "tendon_actuators",
+    "tendon_invweight0",
+    "tendon_ctrl",
+    "tendon_length",
+    "tendon_velocity",
+    "tendon_tension",
+    "tendon_act_force",
+    "tendon_jacobian_a",
+    "tendon_jacobian_b",
+    "tendon_rigid_j",
 };
 inline constexpr const char* FieldName(FieldId id) {
     return static_cast<int>(id) < kFieldCount ? kFieldNames[static_cast<int>(id)] : "unknown";

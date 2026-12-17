@@ -54,3 +54,4 @@ NUKA_OP(ReferenceWeights, Coordinates | ArticulationFrames | BodyPose | BodyDyna
 NUKA_OP(ArticulationDamping, ArticulationDynamics | ArticulationVelocity | Drives | Readout | Parameters | VelocityReference, ArticulationDynamics | ArticulationVelocity | Readout)
 NUKA_OP(ReadoutIntervalState, Particles | BodyPose | BodyDynamics, Readout)
 NUKA_OP(ContactRefresh, BodyPose | Contacts | Parameters, Contacts)
+NUKA_OP(EvaluateSpatialTendons, Coordinates | ArticulationFrames | ArticulationVelocity | BodyPose | BodyDynamics | Rows | Parameters, Readout)

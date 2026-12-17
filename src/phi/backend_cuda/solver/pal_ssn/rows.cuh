@@ -19,7 +19,7 @@ __device__ inline void CacheLawRow(const System& a, Head& h, const NkRow& row) {
                               flags::kMuJoCo | flags::kMaterialBlock;
     const bool bilateral = (rf & flags::kBilateralLoop) != 0;
     const bool pos_ok = !(rf & excluded) &&
-        (rf & (flags::kContactNormal | flags::kJointLimit | flags::kBilateralLoop));
+        (rf & (flags::kContactNormal | flags::kJointLimit | flags::kBilateralLoop | flags::kTendonLimit));
     h.stride = uint16_t(row.group_normal_count);
     if (!cone) {
         h.lower = row.lower;

@@ -212,7 +212,8 @@ __device__ inline bool PositionHead(const System& a, const Data& data, Head& h) 
         const uint32_t excluded = flags::kBlockTangent | flags::kVelocityOnly |
                                   flags::kMuJoCo | flags::kMaterialBlock;
         if ((row.flags & excluded) ||
-            !(row.flags & (flags::kContactNormal | flags::kJointLimit | flags::kBilateralLoop)))
+            !(row.flags & (flags::kContactNormal | flags::kJointLimit |
+                           flags::kBilateralLoop | flags::kTendonLimit)))
             return false;
         bilateral = (row.flags & flags::kBilateralLoop) != 0;
         speculative = (row.flags & flags::kSpeculative) != 0;

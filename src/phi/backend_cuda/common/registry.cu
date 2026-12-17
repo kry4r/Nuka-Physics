@@ -32,6 +32,7 @@ void RegisterNkArticulationPipelineOps() {
     RegisterNkRigidIntegrateOps();
     RegisterNkCrbaOps();
     RegisterNkSyncBodyPoseOps();
+    RegisterNkSpatialTendonOps();
     RegisterNkNarrowphasePrimsOps();
     RegisterNkNarrowphaseHeightfieldOps();
     RegisterNkNarrowphaseBodyParticleOps();
