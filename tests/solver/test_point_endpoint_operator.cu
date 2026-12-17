@@ -15,7 +15,7 @@
 
 #include "constraint/coulomb_contact.hpp"
 #include "nk/solve/point_endpoint.hpp"
-#include "phi/backend_cuda/ops/union_types.cuh"
+#include "phi/backend_cuda/assembly/union_types.cuh"
 
 namespace {
 

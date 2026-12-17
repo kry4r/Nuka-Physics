@@ -13,7 +13,7 @@
 
 #include "phi/backend.hpp"
 #include "phi/backend_cuda/launch.cuh"
-#include "phi/backend_cuda/ops/registry.cuh"
+#include "phi/backend_cuda/common/registry.cuh"
 
 #include "phi2_smoke_ops.hpp"
 

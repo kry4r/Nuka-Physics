@@ -748,57 +748,74 @@ if(CMAKE_CUDA_COMPILER)
         $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang>:-Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror>
     )
 
-    # Backend objects share the registry archive so static linking retains op registration.
-    add_library(nuka_phi2_cuda OBJECT
+    # Backend domain object libraries share the registry archive so static linking retains op registration.
+    add_library(nuka_phi2_cuda_runtime OBJECT
         phi/backend_cuda/cuda_backend.cu
         phi/backend_cuda/cuda_buffer.cu
-        phi/backend_cuda/ops/registry.cu
-        phi/backend_cuda/ops/articulation.cu
-        phi/backend_cuda/ops/crba.cu
-        phi/backend_cuda/ops/contacts_foot.cu
-        phi/backend_cuda/ops/sync_body_pose.cu
-        # General contact pipeline Phase 2 (H3): the GENERAL heightfield narrowphase
-        # — per-cell TRIANGLE_PRISM midphase routed through the EXISTING cvx GJK/EPA
-        # (no terrain-type-specific contact code; the prism corner heights come from
-        # the cooked `heights` grid, never an in-kernel SampleTerrainHeight).
-        # PairDriven-family-gated (inert for UnionCsr).
-        phi/backend_cuda/ops/narrowphase_heightfield.cu
-        # Body/artic <-> soft/fluid particle narrowphase (particle = sphere on the
-        # ONE path; PairDriven-family-gated).
-        phi/backend_cuda/ops/narrowphase_body_particle.cu
-        # M5 full-GPU collision: broadphase (BuildAabbs/Lbvh*)
-        # + generalized pair-driven narrowphase (analytic prim set + sphere x
-        # hull) + the SDF main path (SAMP x cooked sparse SDF grid). Ports of
-        # collision/broadphase_lbvh / particle_uniform_grid + the shared
-        # runtime/sdf sampler; the union slot-template path early-exits.
-        phi/backend_cuda/ops/broadphase.cu
-        phi/backend_cuda/ops/narrowphase_prims.cu
-        phi/backend_cuda/ops/narrowphase_sdf.cu
-        phi/backend_cuda/ops/assemble_rows.cu
-        phi/backend_cuda/ops/block_descent.cu
-        phi/backend_cuda/ops/pal_ssn_prepare.cu
-        phi/backend_cuda/ops/pal_ssn_sparse.cu
-        phi/backend_cuda/ops/pal_ssn_resident.cu
-        phi/backend_cuda/ops/pal_ssn_commit.cu
-
-        # Particle predict / projection velocity / finalize, aero drag and surface
-        # refits: the particle side of the unified row solve.
-        phi/backend_cuda/ops/particles.cu
-        phi/backend_cuda/ops/vertex_blocks.cu
-        phi/backend_cuda/ops/ogc_detect.cu
-        # MLS-MPM transfer ops (P2G deterministic gather + G2P + grid clear) — the
-        # inert round-trip scaffold; reachable through RegisterNkMpmOps, not yet in
-        # Pipeline::Build's op list.
-        phi/backend_cuda/ops/mpm.cu
-        phi/backend_cuda/ops/readout.cu
-        phi/backend_cuda/ops/energy_ledger.cu
-        phi/backend_cuda/ops/sensors.cu
+        phi/backend_cuda/common/registry.cu
     )
-    set_target_properties(nuka_phi2_cuda PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(nuka_phi2_cuda PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    target_link_libraries(nuka_phi2_cuda PRIVATE CUDA::cudart)
+    add_library(nuka_phi2_cuda_dynamics OBJECT
+        phi/backend_cuda/dynamics/articulation_kinematics.cu
+        phi/backend_cuda/dynamics/articulation_dynamics.cu
+        phi/backend_cuda/dynamics/articulation_drives.cu
+        phi/backend_cuda/dynamics/rigid_integrate.cu
+        phi/backend_cuda/dynamics/crba.cu
+        phi/backend_cuda/dynamics/sync_body_pose.cu
+    )
+    add_library(nuka_phi2_cuda_collision OBJECT
+        phi/backend_cuda/collision/broadphase.cu
+        phi/backend_cuda/collision/narrowphase_prims.cu
+        phi/backend_cuda/collision/narrowphase_heightfield.cu
+        phi/backend_cuda/collision/narrowphase_sdf.cu
+        phi/backend_cuda/collision/narrowphase_body_particle.cu
+        phi/backend_cuda/collision/ogc_detect.cu
+    )
+    add_library(nuka_phi2_cuda_assembly OBJECT
+        phi/backend_cuda/assembly/assemble_contacts.cu
+        phi/backend_cuda/assembly/assemble_joints.cu
+        phi/backend_cuda/assembly/assemble_warmstart.cu
+    )
+    add_library(nuka_phi2_cuda_solver OBJECT
+        phi/backend_cuda/solver/solver_dispatch.cu
+        phi/backend_cuda/solver/solver_telemetry.cu
+        phi/backend_cuda/solver/contact_refresh.cu
+        phi/backend_cuda/solver/pal_ssn/prepare.cu
+        phi/backend_cuda/solver/pal_ssn/sparse.cu
+        phi/backend_cuda/solver/pal_ssn/resident.cu
+        phi/backend_cuda/solver/pal_ssn/commit.cu
+    )
+    add_library(nuka_phi2_cuda_mpm OBJECT
+        phi/backend_cuda/mpm/mpm_transfer.cu
+        phi/backend_cuda/mpm/mpm_stress.cu
+    )
+    add_library(nuka_phi2_cuda_vbd OBJECT
+        phi/backend_cuda/vbd/particles.cu
+        phi/backend_cuda/vbd/vertex_blocks.cu
+    )
+    add_library(nuka_phi2_cuda_readout OBJECT
+        phi/backend_cuda/readout/readout.cu
+        phi/backend_cuda/readout/energy_ledger.cu
+        phi/backend_cuda/readout/contact_audit.cu
+        phi/backend_cuda/readout/physics_stage_metrics.cu
+        phi/backend_cuda/readout/sensors.cu
+    )
+    set(_nuka_phi2_cuda_objects
+        nuka_phi2_cuda_runtime
+        nuka_phi2_cuda_dynamics
+        nuka_phi2_cuda_collision
+        nuka_phi2_cuda_assembly
+        nuka_phi2_cuda_solver
+        nuka_phi2_cuda_mpm
+        nuka_phi2_cuda_vbd
+        nuka_phi2_cuda_readout
+    )
+    foreach(_phi2_cuda_obj IN LISTS _nuka_phi2_cuda_objects)
+        set_target_properties(${_phi2_cuda_obj} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        target_include_directories(${_phi2_cuda_obj} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_link_libraries(${_phi2_cuda_obj} PRIVATE CUDA::cudart)
+    endforeach()
     target_compile_definitions(nuka_phi2 PRIVATE NUKA_PHI2_WITH_CUDA)
-    target_link_libraries(nuka_phi2 PRIVATE nuka_phi2_cuda)
+    target_link_libraries(nuka_phi2 PRIVATE ${_nuka_phi2_cuda_objects})
 
     # -------------------------------------------------------------------------
     # nuka_scene_cook — CookToModel (SceneIR -> {nk::Model, SceneMap}). Cleanest

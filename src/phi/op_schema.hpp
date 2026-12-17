@@ -373,20 +373,7 @@ uint64_t MpmSortScratchBytes(uint32_t particle_count, uint32_t node_count,
                              uint64_t collidables_per_env, uint64_t contact_count,
                              uint64_t reaction_target_count, uint64_t stress_cell_count);
 
-// --- narrowphase / contact rows -----------------------------------------
-// Contact-family selector shared by the narrowphase / assemble / solve params
-// (mirrors nk::ContactFamily; a plain u32 so the POD stays header-light).
-// 0 = FusedFoot (DEAD: the articulation foot pipeline RUNTIME was deleted in
-// ; the constant is retained, dead, until the enum collapse — no
-// op dispatches on it anymore)
-// 1 = UnionCsr (union compliant-CSR pipeline)
-// 2 = PairDriven (generalized broadphase->narrowphase: BuildAabbs/Lbvh*/
-// candidate_pairs -> NarrowphasePrimitives (amf:: analytic set + sphere x
-// hull) + NarrowphaseSdf (SAMP x SDF grid). The general default for every
-// non-union cooked model. The broadphase + SDF ops EARLY-EXIT for UnionCsr
-// so that gate-pinned path stays bit-identical.)
-inline constexpr uint32_t kContactFamilyFusedFoot  = 0u;  // dead constant.
-inline constexpr uint32_t kContactFamilyUnionCsr   = 1u;
+// Pair-driven contact family constant shared by narrowphase and assembly params.
 inline constexpr uint32_t kContactFamilyPairDriven = 2u;
 
 struct NarrowphasePrimitivesParams {
@@ -421,18 +408,9 @@ struct NarrowphasePrimitivesParams {
     uint32_t convex_pairs;          // nonzero when some filtered pair needs the convex narrowphase
 };
 
-// General contact pipeline (B2): SyncLinkBodyPose. One thread per
-// articulation link copies its FK world pose (link_pose[l]) into its owning
-// body_pose row (body_pose[link_body[l]]), composing the cooked link_geom_local
-// offset so an offset collidable is posed in world space. This is what makes
-// articulation links visible to the LBVH (BuildAabbsKernel reads body_pose),
-// the load-bearing prerequisite for general body<->body contact. EARLY-EXITS
-// unless family == kContactFamilyPairDriven (so the UnionCsr graph is
-// byte-untouched before the general path is wired). link_body is the MODEL table (template-local body
-// row per link); the kernel adds the per-env body offset for the global body_pose
-// index.
+// Copies each articulation link's world pose into its owning body_pose row with geom offset.
 struct SyncLinkBodyPoseParams {
-    uint32_t family;          // kContactFamily* (PairDriven => run; else early-exit)
+    uint32_t family;
     uint32_t env_count;
     uint32_t links_per_env;   // per-env link stride (the kernel grids env*links)
     uint32_t bodies_per_env;  // body rows per env (the per-env body stride)
@@ -635,6 +613,9 @@ struct BlockDescentSolveParams {
     uint32_t telemetry = 0u;
     // Nonzero keeps each contact point's anchors on its bodies in the scratch, for ContactRefresh.
     uint32_t contact_anchors = 0u;
+    uint16_t solver_id = 0u;
+    uint8_t schedule_hint = 0u;
+    uint8_t reserved_solver_pad = 0u;
 };
 
 // Contacts carried between detections retain body-local points, witnesses and detected depth.

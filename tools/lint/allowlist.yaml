@@ -36,66 +36,76 @@ allowlist:
     match: "atomicAdd(out_truncated, 1u)"
     reason: "Cross-system uint32 truncation counter; order-independent count."
 
-  # Integer counters and diagnostic-only energy ledger probes in CUDA backend ops.
-  - path: src/phi/backend_cuda/ops/assemble_rows.cu
+  # Integer counters and diagnostic-only energy ledger probes in CUDA backend modules.
+  - path: src/phi/backend_cuda/assembly/assemble_contacts.cu
     pattern: float_atomic_add
     match: "atomicAdd(&row_count[env]"
     reason: "Integer row counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/block_descent.cu
+  - path: src/phi/backend_cuda/assembly/assemble_joints.cu
+    pattern: float_atomic_add
+    match: "atomicAdd(&row_count[env]"
+    reason: "Integer row counter (uint32); not a float accumulation."
+
+  - path: src/phi/backend_cuda/solver/solver_telemetry.cu
     pattern: float_atomic_add
     match: "atomicAdd(data.contact_solve_counts"
     reason: "Integer diagnostic counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/contact_cache.cuh
+  - path: src/phi/backend_cuda/assembly/contact_cache.cuh
     pattern: float_atomic_add
     match: "atomicAdd(counts"
     reason: "Integer contact cache match counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/mpm_contacts.cuh
+  - path: src/phi/backend_cuda/mpm/mpm_contacts.cuh
     pattern: float_atomic_add
     match: "atomicAdd(cache.count"
     reason: "Integer contact candidate slot reservation (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/narrowphase_body_particle.cu
+  - path: src/phi/backend_cuda/collision/narrowphase_body_particle.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
     reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/narrowphase_heightfield.cu
+  - path: src/phi/backend_cuda/collision/narrowphase_heightfield.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
     reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/narrowphase_prims.cu
+  - path: src/phi/backend_cuda/collision/narrowphase_prims.cu
     pattern: float_atomic_add
     match: "atomicAdd(&mesh_"
     reason: "Integer mesh route pair counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/narrowphase_prims.cu
+  - path: src/phi/backend_cuda/collision/narrowphase_prims.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
     reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/narrowphase_sdf.cu
+  - path: src/phi/backend_cuda/collision/narrowphase_sdf.cu
     pattern: float_atomic_add
     match: "atomicAdd(&contact_count[env]"
     reason: "Integer emitted contact counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/ogc_detect.cu
+  - path: src/phi/backend_cuda/collision/ogc_detect.cu
     pattern: float_atomic_add
     match: "atomicAdd(data.contact_count"
     reason: "Integer contact counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/ogc_mesh.cuh
+  - path: src/phi/backend_cuda/collision/ogc_mesh.cuh
     pattern: float_atomic_add
     match: "atomicAdd(data."
     reason: "Integer OGC contact counter (uint32); not a float accumulation."
 
-  - path: src/phi/backend_cuda/ops/energy_ledger.cu
+  - path: src/phi/backend_cuda/readout/energy_ledger.cu
     pattern: float_atomic_add
     match: "atomicAdd("
     reason: "Demand-driven diagnostic energy ledger readout only; never feeds back into physics state."
+
+  - path: src/phi/backend_cuda/readout/contact_audit.cu
+    pattern: float_atomic_add
+    match: "atomicAdd("
+    reason: "Demand-driven diagnostic contact audit counter only; never feeds back into physics state."
 
   # Internal C++ helper throws strictly caught at every extern \"C\" entry point in sensor.cpp.
   - path: src/c_abi/sensor.cpp

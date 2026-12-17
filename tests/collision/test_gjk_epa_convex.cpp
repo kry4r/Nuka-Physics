@@ -44,7 +44,7 @@
 #include "phi/backend.hpp"
 #include "phi/buffer.hpp"
 #include "phi/buffer_transfer_v2.hpp"
-#include "phi/backend_cuda/ops/sdf_types.cuh"  // SdfPairDev + LaunchNarrowphaseSdf
+#include "phi/backend_cuda/collision/sdf_types.cuh"  // SdfPairDev + LaunchNarrowphaseSdf
 #include "runtime/sdf/sparse_sdf_query.cuh"     // PackSdfCellKey
 // COL-5 / R16 coverage-fold: the cooked-SDF-table -> device round-trip + cell-count
 // assertion that test_sdf_device_upload.cu used to provide (deleted with
