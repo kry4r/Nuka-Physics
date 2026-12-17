@@ -1,6 +1,7 @@
 #pragma once
 // Host scene-to-model cooking entry points converting SceneIR to nk::Model and SceneMap.
 
+#include "collision/sdf/fine_sdf_baker.hpp"
 #include "math/vec3.hpp"
 #include "nk/model/model.hpp"
 #include "scene/cook/media_render_surface.hpp"
@@ -40,6 +41,11 @@ struct CookToModelOptions {
     bool enable_contacts = true;
     // Produce optional visual distance fields without binding them to colliders.
     bool bake_link_sdf = false;
+    // Enable legacy sparse SDF cooking for convex pieces when requested.
+    bool bake_sdf = false;
+    // Enable sparse narrow-band brick Fine-SDF cooking for meshes and links.
+    bool bake_fine_sdf = false;
+    collision::sdf::FineSdfParams fine_sdf_params{};
 };
 CookToModelResult CookToModel(const SceneIR& scene, int env_count,
                               const CookToModelOptions& options);

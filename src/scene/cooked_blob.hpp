@@ -6,6 +6,7 @@
 #include "scene/canonical_types.hpp"
 #include "constraint/solver_contract.hpp"
 #include "collision/mesh_surface_types.hpp"
+#include "collision/sdf/fine_sdf_types.hpp"
 #include "import/cooker/convex_cover.hpp"
 #include "scene/contact_filter.hpp"   // MergedContactParams (v0.8 C1c)
 #include "math/transform.hpp"
@@ -137,6 +138,22 @@ struct CookedSdfTable {
     std::vector<uint32_t>   body_sdf_indices;
 
     uint32_t Count() const { return static_cast<uint32_t>(voxel_sizes.size()); }
+};
+
+// Prototype-shared sparse narrow-band Fine-SDF tables cooked per unique mesh.
+struct CookedFineSdfTable {
+    std::vector<collision::sdf::FineSdfHeader>      headers;
+    std::vector<collision::sdf::FineSdfAuxHeader>   aux_headers;
+    std::vector<uint32_t>                           coarse_cells;
+    std::vector<int16_t>                            coarse_phi;
+    std::vector<collision::sdf::FineSdfBrickBounds> brick_bounds;
+    std::vector<uint64_t>                           occupancy_l1;
+    std::vector<uint64_t>                           occupancy_l0;
+    std::vector<int16_t>                            bricks;
+    std::vector<uint32_t>                           piece_fine_sdf_indices;
+    std::vector<uint32_t>                           body_fine_sdf_indices;
+
+    uint32_t Count() const { return static_cast<uint32_t>(headers.size()); }
 };
 
 // Per-shape contact parameters (v0.8 C1a). EXACTLY one row per cooked shape
@@ -331,6 +348,7 @@ struct CookedBlob {
     CookedConvexGeometry convex_geometry;  // v0.7 p06: hull geometry for ConvexHull rows
     std::vector<CookedMeshReport> mesh_reports;
     CookedSdfTable    sdfs;                 // v0.7 p07: narrow-band SDFs per unique piece
+    CookedFineSdfTable fine_sdfs;
     CookedSensorTable sensors;
     CookedMaterialTable materials;
     CookedCameraTable cameras;

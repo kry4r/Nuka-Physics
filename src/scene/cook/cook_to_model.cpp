@@ -91,9 +91,11 @@ CookToModelResult CookToModel(const SceneIR& scene, int env_count) {
 CookToModelResult CookToModel(const SceneIR& scene, int env_count,
                               const CookToModelOptions& options) {
     CookSceneOptions cook_options;
-    cook_options.bake_sdf = false;
+    cook_options.bake_sdf = options.bake_sdf;
     cook_options.general_single_hull = true;
     cook_options.bake_link_sdf = options.bake_link_sdf;
+    cook_options.bake_fine_sdf = options.bake_fine_sdf;
+    cook_options.fine_sdf_params = options.fine_sdf_params;
     CookToModelResult result =
         detail::CookSceneRigid(scene, env_count, cook_options, options.enable_contacts);
     nk::Model& model = result.model;

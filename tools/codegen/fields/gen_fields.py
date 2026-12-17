@@ -49,6 +49,7 @@ DTYPE_INFO: dict[str, dict[str, Any]] = {
     "u32":       {"cpp": "uint32_t",         "code": "kU32", "lanes": 1},
     "u64":       {"cpp": "uint64_t",         "code": "kU64", "lanes": 1},
     "u8":        {"cpp": "uint8_t",          "code": "kU8",  "lanes": 1},
+    "i16":       {"cpp": "int16_t",          "code": "kI16", "lanes": 1},
     "vec3":      {"cpp": "::nuka::math::Vec3",      "code": "kF32", "lanes": 3},
     "quat":      {"cpp": "::nuka::math::Quat",      "code": "kF32", "lanes": 4},
     "symmat3":   {"cpp": "::nuka::math::SymmetricMat3", "code": "kF32", "lanes": 6},
@@ -307,7 +308,7 @@ def gen_arena_layout(fields: list[dict[str, Any]]) -> str:
         "articulation_dof": "ArticulationDof",
         "aero_tri": "AeroTri",
     }
-    scalar_size = {"kF32": 4, "kF64": 8, "kU32": 4, "kU64": 8, "kU8": 1}
+    scalar_size = {"kF32": 4, "kF64": 8, "kU32": 4, "kU64": 8, "kU8": 1, "kI16": 2}
     lines.append("inline constexpr FieldLayout kFieldLayout[kFieldCount] = {")
     for f in fields:
         info = DTYPE_INFO[f["dtype"]]
@@ -346,7 +347,7 @@ def gen_dlpack_table(fields: list[dict[str, Any]]) -> str:
         "",
         "namespace nuka::nk {",
         "",
-        "enum class DlpackDtype : uint8_t { kF32, kU32, kU64, kU8, kF64 };",
+        "enum class DlpackDtype : uint8_t { kF32, kU32, kU64, kU8, kF64, kI16 };",
         "",
         "struct DlpackRow {",
         "    FieldId     field;",

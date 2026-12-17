@@ -470,6 +470,17 @@ enum class FieldId : uint16_t {
     JointActuatorGravityCompensation,  // joint_actuator_gravity_compensation (per:link arena:persistent owner:model)
     JointGravityForce,  // joint_gravity_force (per:link arena:scratch owner:data flags:[readout])
     EnergyJointStartAngularVelocity,  // energy_joint_start_angular_velocity (per:link arena:scratch owner:data)
+    FsdfHeaders,  // fsdf_headers (per:scalar arena:persistent owner:model count:max_fsdf_grids*16)
+    FsdfAuxHeaders,  // fsdf_aux_headers (per:scalar arena:persistent owner:model count:max_fsdf_grids*12)
+    FsdfCoarseCells,  // fsdf_coarse_cells (per:scalar arena:persistent owner:model count:max_fsdf_coarse_cells)
+    FsdfCoarsePhi,  // fsdf_coarse_phi (per:scalar arena:persistent owner:model count:max_fsdf_coarse_phi)
+    FsdfBrickBounds,  // fsdf_brick_bounds (per:scalar arena:persistent owner:model count:max_fsdf_bricks)
+    FsdfOccupancyL1,  // fsdf_occupancy_l1 (per:scalar arena:persistent owner:model count:max_fsdf_occ_l1_words)
+    FsdfOccupancyL0,  // fsdf_occupancy_l0 (per:scalar arena:persistent owner:model count:max_fsdf_occ_l0_words)
+    FsdfBricks,  // fsdf_bricks (per:scalar arena:persistent owner:model count:max_fsdf_bricks*512)
+    SdfActivePairs,  // sdf_active_pairs (per:scalar arena:scratch owner:data count:max_sdf_active_pairs)
+    SdfPairOffsets,  // sdf_pair_offsets (per:scalar arena:scratch owner:data count:env_count_plus_one)
+    SdfPairScanScratch,  // sdf_pair_scan_scratch (per:scalar arena:scratch owner:data count:sdf_pair_scan_scratch_bytes)
     Count
 };
 
@@ -935,6 +946,17 @@ inline constexpr const char* kFieldNames[kFieldCount] = {
     "joint_actuator_gravity_compensation",
     "joint_gravity_force",
     "energy_joint_start_angular_velocity",
+    "fsdf_headers",
+    "fsdf_aux_headers",
+    "fsdf_coarse_cells",
+    "fsdf_coarse_phi",
+    "fsdf_brick_bounds",
+    "fsdf_occupancy_l1",
+    "fsdf_occupancy_l0",
+    "fsdf_bricks",
+    "sdf_active_pairs",
+    "sdf_pair_offsets",
+    "sdf_pair_scan_scratch",
 };
 inline constexpr const char* FieldName(FieldId id) {
     return static_cast<int>(id) < kFieldCount ? kFieldNames[static_cast<int>(id)] : "unknown";

@@ -143,6 +143,14 @@ struct ModelView {
     uint32_t* particle_surface_neighbour_offsets = nullptr;  // per:scalar arena:persistent owner:model count:particles_per_env+1
     uint32_t* particle_surface_neighbours = nullptr;  // per:scalar arena:persistent owner:model count:particle_surface_neighbours_per_env
     uint32_t* joint_actuator_gravity_compensation = nullptr;  // per:link arena:persistent owner:model
+    uint32_t* fsdf_headers = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_grids*16
+    uint32_t* fsdf_aux_headers = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_grids*12
+    uint32_t* fsdf_coarse_cells = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_coarse_cells
+    int16_t* fsdf_coarse_phi = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_coarse_phi
+    uint32_t* fsdf_brick_bounds = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_bricks
+    uint64_t* fsdf_occupancy_l1 = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_occ_l1_words
+    uint64_t* fsdf_occupancy_l0 = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_occ_l0_words
+    int16_t* fsdf_bricks = nullptr;  // per:scalar arena:persistent owner:model count:max_fsdf_bricks*512
 };
 
 // Data-owned, mutable per-World state. Pointers index into the nk::Arena
@@ -498,6 +506,9 @@ struct DataView {
     float* body_gravity_compensation = nullptr;  // per:body arena:persistent owner:data flags:[param]
     float* joint_gravity_force = nullptr;  // per:link arena:scratch owner:data flags:[readout]
     ::nuka::math::Vec3* energy_joint_start_angular_velocity = nullptr;  // per:link arena:scratch owner:data
+    uint32_t* sdf_active_pairs = nullptr;  // per:scalar arena:scratch owner:data count:max_sdf_active_pairs
+    uint32_t* sdf_pair_offsets = nullptr;  // per:scalar arena:scratch owner:data count:env_count_plus_one
+    uint8_t* sdf_pair_scan_scratch = nullptr;  // per:scalar arena:scratch owner:data count:sdf_pair_scan_scratch_bytes
 };
 
 } // namespace nuka::phi

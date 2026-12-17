@@ -322,6 +322,25 @@ uint64_t ModelCapacities::ElementCount(FieldId id) const {
             id == FieldId::SdfCellGradients) {
             return static_cast<uint64_t>(max_sdf_cells);
         }
+        if (id == FieldId::FsdfHeaders) {
+            return static_cast<uint64_t>(max_fsdf_grids) * collision::sdf::kFineSdfHeaderWords;
+        }
+        if (id == FieldId::FsdfAuxHeaders) {
+            return static_cast<uint64_t>(max_fsdf_grids) * collision::sdf::kFineSdfAuxHeaderWords;
+        }
+        if (id == FieldId::FsdfCoarseCells) return static_cast<uint64_t>(max_fsdf_coarse_cells);
+        if (id == FieldId::FsdfCoarsePhi) return static_cast<uint64_t>(max_fsdf_coarse_phi);
+        if (id == FieldId::FsdfBrickBounds) return static_cast<uint64_t>(max_fsdf_bricks);
+        if (id == FieldId::FsdfOccupancyL1) return static_cast<uint64_t>(max_fsdf_occ_l1_words);
+        if (id == FieldId::FsdfOccupancyL0) return static_cast<uint64_t>(max_fsdf_occ_l0_words);
+        if (id == FieldId::FsdfBricks) {
+            return static_cast<uint64_t>(max_fsdf_bricks) * collision::sdf::kFineSdfBrickVoxels;
+        }
+        if (id == FieldId::SdfActivePairs) return static_cast<uint64_t>(max_sdf_active_pairs);
+        if (id == FieldId::SdfPairOffsets) {
+            return max_sdf_active_pairs > 0u ? static_cast<uint64_t>(env_count) + 1u : 0u;
+        }
+        if (id == FieldId::SdfPairScanScratch) return sdf_pair_scan_scratch_bytes;
         if (id == FieldId::PairSortScratch) {
             return pair_sort_scratch_bytes;
         }
@@ -963,6 +982,73 @@ void Model::StageModelField(FieldId id, const Segment& seg,
             }
             break;
         }
+        case FieldId::FsdfHeaders: {
+            if (!fsdf_headers.empty()) {
+                const size_t n = std::min(fsdf_headers.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_grids));
+                std::memcpy(dst, fsdf_headers.data(), n * sizeof(collision::sdf::FineSdfHeader));
+            }
+            break;
+        }
+        case FieldId::FsdfAuxHeaders: {
+            if (!fsdf_aux_headers.empty()) {
+                const size_t n = std::min(fsdf_aux_headers.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_grids));
+                std::memcpy(dst, fsdf_aux_headers.data(), n * sizeof(collision::sdf::FineSdfAuxHeader));
+            }
+            break;
+        }
+        case FieldId::FsdfCoarseCells: {
+            if (!fsdf_coarse_cells.empty()) {
+                const size_t n = std::min(fsdf_coarse_cells.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_coarse_cells));
+                std::memcpy(dst, fsdf_coarse_cells.data(), n * sizeof(uint32_t));
+            }
+            break;
+        }
+        case FieldId::FsdfCoarsePhi: {
+            if (!fsdf_coarse_phi.empty()) {
+                const size_t n = std::min(fsdf_coarse_phi.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_coarse_phi));
+                std::memcpy(dst, fsdf_coarse_phi.data(), n * sizeof(int16_t));
+            }
+            break;
+        }
+        case FieldId::FsdfBrickBounds: {
+            if (!fsdf_brick_bounds.empty()) {
+                const size_t n = std::min(fsdf_brick_bounds.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_bricks));
+                std::memcpy(dst, fsdf_brick_bounds.data(),
+                            n * sizeof(collision::sdf::FineSdfBrickBounds));
+            }
+            break;
+        }
+        case FieldId::FsdfOccupancyL1: {
+            if (!fsdf_occupancy_l1.empty()) {
+                const size_t n = std::min(fsdf_occupancy_l1.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_occ_l1_words));
+                std::memcpy(dst, fsdf_occupancy_l1.data(), n * sizeof(uint64_t));
+            }
+            break;
+        }
+        case FieldId::FsdfOccupancyL0: {
+            if (!fsdf_occupancy_l0.empty()) {
+                const size_t n = std::min(fsdf_occupancy_l0.size(),
+                                          static_cast<size_t>(capacities.max_fsdf_occ_l0_words));
+                std::memcpy(dst, fsdf_occupancy_l0.data(), n * sizeof(uint64_t));
+            }
+            break;
+        }
+        case FieldId::FsdfBricks: {
+            if (!fsdf_bricks.empty()) {
+                const size_t n = std::min(
+                    fsdf_bricks.size(),
+                    static_cast<size_t>(capacities.max_fsdf_bricks) *
+                        collision::sdf::kFineSdfBrickVoxels);
+                std::memcpy(dst, fsdf_bricks.data(), n * sizeof(int16_t));
+            }
+            break;
+        }
         case FieldId::DofToLink:
             StampPerLink(dst, dof_to_link, capacities.dofs_per_env, E, sizeof(uint32_t));
             break;
@@ -1261,6 +1347,14 @@ void BindModelPointer(phi::ModelView& v, FieldId id, void* p) {
         case FieldId::SdfCellKeys:           v.sdf_cell_keys = static_cast<uint64_t*>(p); break;
         case FieldId::SdfCellValues:         v.sdf_cell_values = static_cast<float*>(p); break;
         case FieldId::SdfCellGradients:      v.sdf_cell_gradients = static_cast<math::Vec3*>(p); break;
+        case FieldId::FsdfHeaders:           v.fsdf_headers = static_cast<uint32_t*>(p); break;
+        case FieldId::FsdfAuxHeaders:        v.fsdf_aux_headers = static_cast<uint32_t*>(p); break;
+        case FieldId::FsdfCoarseCells:       v.fsdf_coarse_cells = static_cast<uint32_t*>(p); break;
+        case FieldId::FsdfCoarsePhi:         v.fsdf_coarse_phi = static_cast<int16_t*>(p); break;
+        case FieldId::FsdfBrickBounds:       v.fsdf_brick_bounds = static_cast<uint32_t*>(p); break;
+        case FieldId::FsdfOccupancyL1:       v.fsdf_occupancy_l1 = static_cast<uint64_t*>(p); break;
+        case FieldId::FsdfOccupancyL0:       v.fsdf_occupancy_l0 = static_cast<uint64_t*>(p); break;
+        case FieldId::FsdfBricks:            v.fsdf_bricks = static_cast<int16_t*>(p); break;
         case FieldId::DofToLink:             v.dof_to_link = static_cast<uint32_t*>(p); break;
         case FieldId::DofToComponent:        v.dof_to_component = static_cast<uint32_t*>(p); break;
         case FieldId::AeroTriVerts:          v.aero_tri_verts = static_cast<uint32_t*>(p); break;

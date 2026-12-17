@@ -1177,6 +1177,30 @@ if(CMAKE_CUDA_COMPILER)
     gtest_discover_tests(nuka_narrowphase_dispatch_test
         PROPERTIES LABELS "fast_full")
 
+    add_executable(nuka_fine_sdf_test
+        collision/test_fine_sdf.cpp
+    )
+    add_dependencies(nuka_fine_sdf_test nuka_codegen)
+    target_include_directories(nuka_fine_sdf_test
+        PRIVATE
+            ${CMAKE_SOURCE_DIR}/src
+    )
+    target_link_libraries(nuka_fine_sdf_test
+        PRIVATE
+            nuka_scene_cook
+            nuka_nk
+            nuka_phi2
+            nuka_runtime
+            nuka_import
+            nuka_cooker
+            nuka_collision_gpu
+            nuka_core
+            nuka_phi
+            GTest::gtest_main
+    )
+    gtest_discover_tests(nuka_fine_sdf_test
+        PROPERTIES LABELS "fast_full")
+
     # --- v0.8 C3b: analytical primitive narrowphase (multi-point/face-face) -----
     # Validates the REAL Analytical-tier handlers (analytical_manifold.hpp +
     # narrowphase_dispatch.hpp): box-on-plane 4 corners, box-box face-clip 4-pt

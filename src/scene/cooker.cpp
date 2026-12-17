@@ -5,6 +5,7 @@
 #include "scene/cooker.hpp"
 
 #include "collision/mesh_surface.hpp"
+#include "collision/sdf/fine_sdf_baker.hpp"
 #include "import/cooker/convex_decomposition.hpp"
 #include "import/cooker/mesh_surface_cooker.hpp"
 #include "import/cooker/mesh_simplifier.hpp"
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <stdexcept>
@@ -406,6 +408,147 @@ void CookLinkVisualSdfs(const SceneIR& scene, CookedBlob& blob) {
         const uint32_t sdf_idx = AppendSdf(blob.sdfs, sdf);
         by_hash.emplace(key, sdf_idx);
         blob.sdfs.body_sdf_indices[b] = sdf_idx;
+    }
+}
+
+uint32_t AppendFineSdf(CookedFineSdfTable& table,
+                       const collision::sdf::FineSdfData& fsdf) {
+    const uint32_t index = table.Count();
+    collision::sdf::FineSdfHeader hdr = fsdf.header;
+    collision::sdf::FineSdfAuxHeader aux = fsdf.aux;
+    hdr.coarse_cell_offset = static_cast<uint32_t>(table.coarse_cells.size());
+    hdr.coarse_phi_offset = static_cast<uint32_t>(table.coarse_phi.size());
+    hdr.brick_offset = static_cast<uint32_t>(table.brick_bounds.size());
+    hdr.occ_l0_offset = static_cast<uint32_t>(table.occupancy_l0.size());
+    aux.occ_l1_offset = static_cast<uint32_t>(table.occupancy_l1.size());
+    table.headers.push_back(hdr);
+    table.aux_headers.push_back(aux);
+    table.coarse_cells.insert(table.coarse_cells.end(),
+                              fsdf.coarse_cells.begin(), fsdf.coarse_cells.end());
+    table.coarse_phi.insert(table.coarse_phi.end(),
+                            fsdf.coarse_phi.begin(), fsdf.coarse_phi.end());
+    table.brick_bounds.insert(table.brick_bounds.end(),
+                              fsdf.brick_bounds.begin(), fsdf.brick_bounds.end());
+    table.occupancy_l1.insert(table.occupancy_l1.end(),
+                              fsdf.occupancy_l1.begin(), fsdf.occupancy_l1.end());
+    table.occupancy_l0.insert(table.occupancy_l0.end(),
+                              fsdf.occupancy_l0.begin(), fsdf.occupancy_l0.end());
+    table.bricks.insert(table.bricks.end(), fsdf.bricks.begin(), fsdf.bricks.end());
+    return index;
+}
+
+collision::sdf::FineSdfData GetOrBakeFineSdf(
+    const collision::sdf::FineSdfBakeBackend& backend,
+    const std::string& cache_key,
+    const float* vertices, uint32_t vertex_count,
+    const uint32_t* indices, uint32_t triangle_count,
+    const collision::sdf::FineSdfParams& params) {
+    const std::filesystem::path cache_dir(kDecomposeCacheDir);
+    const std::filesystem::path cache_file = cache_dir / (cache_key + ".nukafsdf");
+    collision::sdf::FineSdfData fsdf{};
+    if (collision::sdf::LoadFineSdfFile(cache_file.string(), &fsdf)) {
+        return fsdf;
+    }
+    fsdf = backend.Bake(vertices, vertex_count, indices, triangle_count, params);
+    if (!fsdf.Empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(cache_dir, ec);
+        (void)collision::sdf::SaveFineSdfFile(cache_file.string(), fsdf);
+    }
+    return fsdf;
+}
+
+void CookFineSdfsForGeometry(const CookedConvexGeometry& geom,
+                             CookedFineSdfTable& table,
+                             const collision::sdf::FineSdfParams& params,
+                             std::unordered_map<std::string, uint32_t>& by_hash) {
+    const auto& backend = collision::sdf::DefaultFineSdfBakeBackend();
+    table.piece_fine_sdf_indices.assign(geom.Count(), kNoSdf);
+    for (uint32_t piece = 0u; piece < geom.Count(); ++piece) {
+        const uint32_t vbase = geom.vertex_offsets[piece];
+        const uint32_t vcount = geom.vertex_counts[piece];
+        const uint32_t ibase = geom.index_offsets[piece];
+        const uint32_t icount = geom.index_counts[piece];
+        if (vcount == 0u || icount < 3u) continue;
+        const float* vptr = geom.vertices.data() + static_cast<size_t>(vbase) * 3u;
+        const uint32_t* iptr = geom.indices.data() + ibase;
+        const uint32_t tri_count = icount / 3u;
+        const std::string key = backend.CacheKey(vptr, vcount, iptr, tri_count, params);
+        const auto it = by_hash.find(key);
+        if (it != by_hash.end()) {
+            table.piece_fine_sdf_indices[piece] = it->second;
+            continue;
+        }
+        const auto fsdf = GetOrBakeFineSdf(backend, key, vptr, vcount, iptr, tri_count, params);
+        if (fsdf.Empty()) continue;
+        const uint32_t idx = AppendFineSdf(table, fsdf);
+        by_hash.emplace(key, idx);
+        table.piece_fine_sdf_indices[piece] = idx;
+    }
+}
+
+void CookLinkVisualFineSdfs(const SceneIR& scene,
+                            CookedBlob& blob,
+                            const collision::sdf::FineSdfParams& params,
+                            std::unordered_map<std::string, uint32_t>& by_hash) {
+    blob.fine_sdfs.body_fine_sdf_indices.assign(blob.body_count, kNoSdf);
+    const auto& shapes = scene.Shapes();
+    auto collides = [](const CollisionShapeRecord& s) {
+        return s.contype != 0u || s.conaffinity != 0u;
+    };
+    std::vector<uint32_t> body_collide_shape(blob.body_count, ~0u);
+    std::vector<uint32_t> body_anchor_shape(blob.body_count, ~0u);
+    for (uint32_t i = 0u; i < shapes.size(); ++i) {
+        const CollisionShapeRecord& s = shapes[i];
+        if (s.body_id >= blob.body_count) continue;
+        if (collides(s) && body_collide_shape[s.body_id] == ~uint32_t(0))
+            body_collide_shape[s.body_id] = i;
+        const bool is_primitive = s.type == ShapeType::Sphere ||
+                                  s.type == ShapeType::Box ||
+                                  s.type == ShapeType::Capsule ||
+                                  s.type == ShapeType::Cylinder;
+        if (is_primitive && body_anchor_shape[s.body_id] == ~uint32_t(0))
+            body_anchor_shape[s.body_id] = i;
+    }
+    const auto& backend = collision::sdf::DefaultFineSdfBakeBackend();
+    for (uint32_t b = 0u; b < blob.body_count; ++b) {
+        if (body_collide_shape[b] == ~uint32_t(0)) continue;
+        const uint32_t anchor = body_anchor_shape[b];
+        const math::Transform to_collision =
+            anchor != ~uint32_t(0) ? shapes[anchor].local_transform.Inverse()
+                                   : math::Transform::Identity();
+        std::vector<float> verts;
+        std::vector<uint32_t> idx;
+        for (uint32_t i = 0u; i < shapes.size(); ++i) {
+            const CollisionShapeRecord& vis = shapes[i];
+            if (vis.body_id != b || collides(vis)) continue;
+            if (vis.mesh_vertices.empty() || vis.mesh_indices.empty()) continue;
+            const math::Transform xform = to_collision * vis.local_transform;
+            const uint32_t base = static_cast<uint32_t>(verts.size() / 3u);
+            const uint32_t vn = static_cast<uint32_t>(vis.mesh_vertices.size() / 3u);
+            for (uint32_t v = 0u; v < vn; ++v) {
+                const math::Vec3 p = xform.TransformPoint(
+                    {vis.mesh_vertices[v * 3u], vis.mesh_vertices[v * 3u + 1u],
+                     vis.mesh_vertices[v * 3u + 2u]});
+                verts.push_back(p.x); verts.push_back(p.y); verts.push_back(p.z);
+            }
+            for (uint32_t e : vis.mesh_indices) idx.push_back(base + e);
+        }
+        const uint32_t vcount = static_cast<uint32_t>(verts.size() / 3u);
+        const uint32_t tcount = static_cast<uint32_t>(idx.size() / 3u);
+        if (vcount == 0u || tcount == 0u) continue;
+        const std::string key = backend.CacheKey(verts.data(), vcount, idx.data(), tcount, params);
+        const auto it = by_hash.find(key);
+        if (it != by_hash.end()) {
+            blob.fine_sdfs.body_fine_sdf_indices[b] = it->second;
+            continue;
+        }
+        const auto fsdf = GetOrBakeFineSdf(
+            backend, key, verts.data(), vcount, idx.data(), tcount, params);
+        if (fsdf.Empty()) continue;
+        const uint32_t fsdf_idx = AppendFineSdf(blob.fine_sdfs, fsdf);
+        by_hash.emplace(key, fsdf_idx);
+        blob.fine_sdfs.body_fine_sdf_indices[b] = fsdf_idx;
     }
 }
 
@@ -912,7 +1055,14 @@ CookedBlob CookScene(const SceneIR& scene, const CookSceneOptions& options) {
 
     // Per-body visual-mesh SDF (the tight silhouette for particle/MPM/rigid
     // contact). A no-op for primitive-only scenes (no visual trimesh to bake).
-    if (options.bake_link_sdf) {
+    if (options.bake_fine_sdf) {
+        std::unordered_map<std::string, uint32_t> fine_by_hash;
+        CookFineSdfsForGeometry(blob.convex_geometry, blob.fine_sdfs,
+                                options.fine_sdf_params, fine_by_hash);
+        if (options.bake_link_sdf) {
+            CookLinkVisualFineSdfs(scene, blob, options.fine_sdf_params, fine_by_hash);
+        }
+    } else if (options.bake_link_sdf) {
         CookLinkVisualSdfs(scene, blob);
     }
 

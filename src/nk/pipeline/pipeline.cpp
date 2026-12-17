@@ -751,7 +751,21 @@ phi::Status Pipeline::BuildInterval(const Model& model, const SolverConfig& cfg,
         p_np_sdf_.sdf_cell_total = cap.max_sdf_cells;
         p_np_sdf_.mesh_geometry = {cap.max_hull_verts, cap.max_mesh_triangles, cap.max_mesh_bvh_nodes};
         p_np_sdf_.max_body_samples = p_np_prim_.max_body_samples;
+        p_np_sdf_.fsdf_grid_count = cap.max_fsdf_grids;
+        p_np_sdf_.fsdf_coarse_cell_total = cap.max_fsdf_coarse_cells;
+        p_np_sdf_.fsdf_coarse_phi_total = cap.max_fsdf_coarse_phi;
+        p_np_sdf_.fsdf_brick_total = cap.max_fsdf_bricks;
+        p_np_sdf_.fsdf_occ_l1_total = cap.max_fsdf_occ_l1_words;
+        p_np_sdf_.fsdf_occ_l0_total = cap.max_fsdf_occ_l0_words;
+        p_np_sdf_.max_sdf_active_pairs = cap.max_fsdf_grids > 0u
+            ? env_count * std::min(cap.max_contacts_per_env, rigid_cap) : 0u;
+        p_np_sdf_.sdf_pair_scan_scratch_bytes = 0u;
+        p_np_sdf_.dt = detection_dt;
+        p_np_sdf_.query_reach = query_reach;
+        p_np_sdf_.num_material_buckets = cap.num_material_buckets;
+        p_np_sdf_.contact_pairs = cap.max_contact_pairs;
         const bool has_sampled_geometry = cap.max_samp_points > 0u || cap.max_sdf_grids > 0u ||
+            cap.max_fsdf_grids > 0u ||
             std::any_of(model.shape_table_rows.begin(), model.shape_table_rows.end(),
                 [](const Model::PairDrivenShape& shape) {
                     return shape.kind == collision::kShapeSdfMesh &&

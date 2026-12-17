@@ -905,3 +905,16 @@ fields:
   - {name: joint_actuator_gravity_compensation, dtype: u32, per: link, arena: persistent, owner: model}
   - {name: joint_gravity_force, dtype: f32, per: link, arena: scratch, owner: data, flags: [readout]}
   - {name: energy_joint_start_angular_velocity, dtype: vec3, per: link, arena: scratch, owner: data}
+
+  # --- Fine SDF Sparse Bricks ---
+  - {name: fsdf_headers,          dtype: u32, per: scalar, count: "max_fsdf_grids*16",          arena: persistent, owner: model}
+  - {name: fsdf_aux_headers,      dtype: u32, per: scalar, count: "max_fsdf_grids*12",          arena: persistent, owner: model}
+  - {name: fsdf_coarse_cells,     dtype: u32, per: scalar, count: "max_fsdf_coarse_cells",      arena: persistent, owner: model}
+  - {name: fsdf_coarse_phi,       dtype: i16, per: scalar, count: "max_fsdf_coarse_phi",        arena: persistent, owner: model}
+  - {name: fsdf_brick_bounds,     dtype: u32, per: scalar, count: "max_fsdf_bricks",            arena: persistent, owner: model}
+  - {name: fsdf_occupancy_l1,     dtype: u64, per: scalar, count: "max_fsdf_occ_l1_words",      arena: persistent, owner: model}
+  - {name: fsdf_occupancy_l0,     dtype: u64, per: scalar, count: "max_fsdf_occ_l0_words",      arena: persistent, owner: model}
+  - {name: fsdf_bricks,           dtype: i16, per: scalar, count: "max_fsdf_bricks*512",        arena: persistent, owner: model}
+  - {name: sdf_active_pairs,      dtype: u32, per: scalar, count: "max_sdf_active_pairs",       arena: scratch,    owner: data}
+  - {name: sdf_pair_offsets,      dtype: u32, per: scalar, count: "env_count_plus_one",         arena: scratch,    owner: data}
+  - {name: sdf_pair_scan_scratch, dtype: u8,  per: scalar, count: "sdf_pair_scan_scratch_bytes", arena: scratch,   owner: data}

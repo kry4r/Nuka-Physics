@@ -14,7 +14,7 @@
 
 namespace nuka::nk {
 
-enum class DlpackDtype : uint8_t { kF32, kU32, kU64, kU8, kF64 };
+enum class DlpackDtype : uint8_t { kF32, kU32, kU64, kU8, kF64, kI16 };
 
 struct DlpackRow {
     FieldId     field;
@@ -484,6 +484,17 @@ inline constexpr DlpackRow kDlpackTable[kFieldCount] = {
     {FieldId::JointActuatorGravityCompensation, DlpackDtype::kU32, 1, false},  // joint_actuator_gravity_compensation
     {FieldId::JointGravityForce, DlpackDtype::kF32, 1, true},  // joint_gravity_force
     {FieldId::EnergyJointStartAngularVelocity, DlpackDtype::kF32, 2, false},  // energy_joint_start_angular_velocity
+    {FieldId::FsdfHeaders, DlpackDtype::kU32, 1, false},  // fsdf_headers
+    {FieldId::FsdfAuxHeaders, DlpackDtype::kU32, 1, false},  // fsdf_aux_headers
+    {FieldId::FsdfCoarseCells, DlpackDtype::kU32, 1, false},  // fsdf_coarse_cells
+    {FieldId::FsdfCoarsePhi, DlpackDtype::kI16, 1, false},  // fsdf_coarse_phi
+    {FieldId::FsdfBrickBounds, DlpackDtype::kU32, 1, false},  // fsdf_brick_bounds
+    {FieldId::FsdfOccupancyL1, DlpackDtype::kU64, 1, false},  // fsdf_occupancy_l1
+    {FieldId::FsdfOccupancyL0, DlpackDtype::kU64, 1, false},  // fsdf_occupancy_l0
+    {FieldId::FsdfBricks, DlpackDtype::kI16, 1, false},  // fsdf_bricks
+    {FieldId::SdfActivePairs, DlpackDtype::kU32, 1, false},  // sdf_active_pairs
+    {FieldId::SdfPairOffsets, DlpackDtype::kU32, 1, false},  // sdf_pair_offsets
+    {FieldId::SdfPairScanScratch, DlpackDtype::kU8, 1, false},  // sdf_pair_scan_scratch
 };
 
 } // namespace nuka::nk

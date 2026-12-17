@@ -503,11 +503,26 @@ struct NarrowphaseSdfParams {
     uint32_t sdf_cell_total;
     collision::MeshGeometryCounts mesh_geometry;
     uint32_t max_body_samples;  // largest per-body slice of the sample pool
+    uint32_t fsdf_grid_count = 0u;
+    uint32_t fsdf_coarse_cell_total = 0u;
+    uint32_t fsdf_coarse_phi_total = 0u;
+    uint32_t fsdf_brick_total = 0u;
+    uint32_t fsdf_occ_l1_total = 0u;
+    uint32_t fsdf_occ_l0_total = 0u;
+    uint32_t max_sdf_active_pairs = 0u;
+    uint64_t sdf_pair_scan_scratch_bytes = 0u;
+    float    dt = 0.0f;
+    float    query_reach = 0.0f;
+    uint32_t num_material_buckets = 0u;
+    uint32_t contact_pairs = 0u;
 };
 
 // Word count of the pair_sample_chunks field the NarrowphaseSdf op flags sample chunks in.
 // Host-callable (defined in narrowphase_sdf.cu) so the World sizes it before allocation.
 uint64_t PairSampleChunkWords(const NarrowphaseSdfParams& params);
+
+// Byte count for compacted active-pair exclusive scan scratch in NarrowphaseSdf.
+uint64_t SdfPairScanScratchBytes(uint32_t env_count);
 
 // Vertex blocks occupy particles [begin, begin + vertices) of each env; vertices == 0 when absent.
 struct VertexBlockLayout {

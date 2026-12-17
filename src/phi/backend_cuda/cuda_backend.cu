@@ -659,7 +659,14 @@ Status DeviceQueryWorkspaceImpl(Device* d, NkOp op, const void* params, Workspac
         }
         case NkOp::NarrowphaseSdf: {
             const auto* p = static_cast<const NarrowphaseSdfParams*>(params);
-            out->scratch_bytes = PairSampleChunkWords(*p) * sizeof(uint32_t);
+            uint64_t bytes = PairSampleChunkWords(*p) * sizeof(uint32_t);
+            if (p->fsdf_grid_count > 0u) {
+                const uint32_t pair_slots = std::min(p->max_contacts_per_env, p->rigid_slot_cap);
+                bytes += (uint64_t{p->env_count} * pair_slots + uint64_t{p->env_count} + 1u) *
+                             sizeof(uint32_t) +
+                         SdfPairScanScratchBytes(p->env_count);
+            }
+            out->scratch_bytes = bytes;
             return Status::Ok;
         }
         case NkOp::ContactWarmStart: {
