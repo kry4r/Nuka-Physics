@@ -29,11 +29,7 @@ patterns:
     scope: public_headers
     severity: error
 
-  # M1 (PHI v2): the nk engine layer (scene / render / app glue + src/nk core)
-  # must NEVER touch CUDA directly — all device work goes THROUGH the phi v2
-  # backend vtable. These four rules wall the engine off from raw CUDA: no
-  # triple-chevron launches, no cuda* runtime calls, no <cuda_runtime*> include,
-  # and no reach-in to the phi CUDA backend internals.
+  # Engine and public phi surfaces must stay CUDA-free and route device work through phi.
   - id: nk_engine_no_chevron_launch
     description: "<<< triple-chevron kernel launch in nk engine layer (use the phi v2 backend, not raw CUDA)"
     regex: '<<<'
@@ -65,75 +61,54 @@ scope_definitions:
       - "src/solver/**/*.cuh"
       - "src/constraint/**/*.cu"
       - "src/runtime/**/*.cu"
-      # v0.5 p04.9 CUDA-commons consolidation: the shared __device__ math/spatial
-      # cores (math/cuda_*_ops.cuh) and the new articulation device-helper header
-      # (runtime/articulation/articulation_device_helpers.cuh) now hold D1-critical
-      # device code that was MOVED OUT of the *.cu TUs (which were already in
-      # physics_path). Add the *.cuh globs so the no-float-atomic ban keeps covering
-      # that code -- otherwise the consolidation would silently move it out from
-      # under the guard (the by-design hole the lint scope must not reopen).
       - "src/runtime/**/*.cuh"
       - "src/math/**/*.cuh"
       - "src/sensor/noise/**/*.cu"
       - "src/sensor/noise/**/*.cuh"
-      # p14a (v0.7): the contact-force readout kernel (sensor/contact_wrench.cu) is
-      # D1-critical -- its per-link wrench must be two-run byte-exact (one thread
-      # per output link, fixed slot order, NO float atomicAdd into the output). Add
-      # all of src/sensor/**/*.cu(h) so any future sensor kernel is guarded too
-      # (the noise-only globs above did NOT cover src/sensor/*.cu at the top level).
       - "src/sensor/**/*.cu"
       - "src/sensor/**/*.cuh"
-      # v0.7 p04: the LBVH rigid broadphase (src/collision/**) is D1-critical --
-      # its compact candidate-pair output must be two-run byte-exact. The only
-      # atomics in the Karras build / bottom-up AABB propagation / refit / pair
-      # append are uint32 (visit-counters + append index); a float atomicAdd
-      # would break D1, so the no-float-atomic ban MUST cover this path. The
-      # pre-p04 scope did NOT include src/collision/**; add it here.
       - "src/collision/**/*.cu"
       - "src/collision/**/*.cuh"
-      # v0.7 p12: the self-written CUDA ray tracer (src/rt/**) is D1-critical --
-      # its closest-hit depth + prim-id framebuffers must be two-run byte-exact.
-      # The traversal is one-thread-per-pixel with a sequential local
-      # best_t/best_prim register and ZERO atomics (no float atomicMin/atomicAdd
-      # on depth -- the RT analog of the PBF/coupling races this ban catches), so
-      # the no-float-atomic guard MUST cover this path. Added to physics_path
-      # ONLY (NOT hot_path): RenderDepth allocates its output framebuffers like
-      # cross_system_query does -- a per-frame sensor render, not a per-step
-      # physics kernel -- so it must not trip hot_path_cuda_malloc.
       - "src/rt/**/*.cu"
       - "src/rt/**/*.cuh"
-      - "src/phi/backend_cuda/ops/**/*.cu"
-      - "src/phi/backend_cuda/ops/**/*.cuh"
+      # Guard all CUDA backend physics, collision, solver, continuum, and ray-tracing code.
+      - "src/phi/backend_cuda/**/*.cu"
+      - "src/phi/backend_cuda/**/*.cuh"
     exclude:
       - "src/**/reference/**"
       - "tests/**"
+      - "src/phi/backend_cuda/cuda_buffer.cu"
+      - "src/phi/backend_cuda/cuda_backend.cu"
+      - "src/phi/backend_cuda/runtime/cuda_buffer.cu"
+      - "src/phi/backend_cuda/runtime/cuda_backend.cu"
 
   hot_path:
     include:
       - "src/solver/**/*.cu"
       - "src/constraint/**/*.cu"
       - "src/runtime/gpu/**/*.cu"
-      # M1 (PHI v2): op implementations (phi/backend_cuda/ops/**) are the new
-      # per-step physics kernels of the ggml-style backend layer. The plan's
-      # intent "op 实现内禁分配" — ops MUST NOT allocate; the legitimate v2
-      # allocation home is phi/backend_cuda/cuda_buffer.cu (NOT under ops/), so
-      # scoping the cudaMalloc ban to ops/ specifically leaves the allocator
-      # untouched while guarding every op TU.
-      - "src/phi/backend_cuda/ops/**/*.cu"
-      - "src/phi/backend_cuda/ops/**/*.cuh"
+      # Guard all per-step CUDA backend kernels while excluding allocators, cooking, and RT.
+      - "src/phi/backend_cuda/**/*.cu"
+      - "src/phi/backend_cuda/**/*.cuh"
     exclude:
       - "src/runtime/world_builder.cpp"
       - "src/import/**"
+      - "src/phi/backend_cuda/cuda_buffer.cu"
+      - "src/phi/backend_cuda/cuda_backend.cu"
+      - "src/phi/backend_cuda/device.cu"
+      - "src/phi/backend_cuda/runtime/cuda_buffer.cu"
+      - "src/phi/backend_cuda/runtime/cuda_backend.cu"
+      - "src/phi/backend_cuda/runtime/device.cu"
+      - "src/phi/backend_cuda/cooking/**"
+      - "src/phi/backend_cuda/rt/**"
 
-  # M1 (PHI v2): the nk engine layer. Covers the new nk core + scene + render +
-  # runtime/app glue. These dirs may not all exist yet (M2+ creates them) — the
-  # glob simply matches nothing until they do, which is fine. The ban set keeps
-  # the engine layer CUDA-type-free so it routes ALL device work through the phi
-  # v2 backend vtable (the multi-backend portability invariant).
+  # Pure host engine, public phi surface, scene, render, and app glue.
   nk_engine:
     include:
       - "src/nk/**/*.hpp"
       - "src/nk/**/*.cpp"
+      - "src/phi/*.hpp"
+      - "src/phi/*.cpp"
       - "src/scene/**/*.hpp"
       - "src/scene/**/*.cpp"
       - "src/render/**/*.hpp"
@@ -150,6 +125,9 @@ scope_definitions:
     include:
       - "src/include/nuka/**/*.hpp"
       - "src/include/nuka/**/*.h"
+    exclude:
+      # Header-only C++ wrapper compiled inside plugin TUs over the C plugin ABI.
+      - "src/include/nuka/editor/plugin.hpp"
 
 generated_file_headers:
   - id: generated_do_not_edit_header

@@ -300,7 +300,6 @@ if(TARGET nuka)
                 nuka
                 nuka_sensor_noise
                 nuka_runtime
-                nuka_contact_wrench
                 nuka_core
                 nuka_phi
                 CUDA::cudart
@@ -549,7 +548,6 @@ target_link_libraries(nuka_oracle_test
     PRIVATE
         nuka_runtime
         nuka_import
-        $<$<TARGET_EXISTS:nuka_contact_wrench>:nuka_contact_wrench>
         $<$<TARGET_EXISTS:nuka_phi>:nuka_phi>
         $<$<TARGET_EXISTS:nuka_scene_cook>:nuka_scene_cook>
         GTest::gtest_main
@@ -709,7 +707,6 @@ if(CMAKE_CUDA_COMPILER)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -756,7 +753,6 @@ if(CMAKE_CUDA_COMPILER)
             nuka_runtime_gpu
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_phi2_rt
             nuka_core
@@ -872,7 +868,6 @@ if(CMAKE_CUDA_COMPILER)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -948,7 +943,6 @@ if(CMAKE_CUDA_COMPILER)
 
 
     # Particle volume cooker: lattice count, uniform mass, placement and sphere carve.
-    # Host-only, but the cooker lives in the CUDA-language nuka_runtime_gpu lib.
     add_executable(nuka_particle_volume_cooker_test
         import/test_particle_volume_cooker.cpp
     )
@@ -961,7 +955,7 @@ if(CMAKE_CUDA_COMPILER)
 
     target_link_libraries(nuka_particle_volume_cooker_test
         PRIVATE
-            nuka_runtime_gpu
+            nuka_cooker
             GTest::gtest_main
     )
 
@@ -1707,7 +1701,7 @@ if(CMAKE_CUDA_COMPILER)
     target_link_libraries(nuka_elastoplastic_compression_demo PRIVATE
         nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2
         nuka_runtime_gpu nuka_runtime nuka_import nuka_cooker
-        nuka_contact_wrench nuka_collision_gpu nuka_core nuka_phi)
+        nuka_collision_gpu nuka_core nuka_phi)
 
     add_executable(nuka_robot_elastoplastic_demo
         ${CMAKE_SOURCE_DIR}/examples/demo/robot_elastoplastic_demo.cpp)
@@ -1718,7 +1712,7 @@ if(CMAKE_CUDA_COMPILER)
     target_link_libraries(nuka_robot_elastoplastic_demo PRIVATE
         nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2
         nuka_runtime_gpu nuka_runtime nuka_import nuka_cooker
-        nuka_contact_wrench nuka_collision_gpu nuka_core nuka_phi)
+        nuka_collision_gpu nuka_core nuka_phi)
 
     add_executable(nuka_bunny_water_demo
         ${CMAKE_SOURCE_DIR}/examples/demo/bunny_water_demo.cpp)
@@ -1729,7 +1723,7 @@ if(CMAKE_CUDA_COMPILER)
     target_link_libraries(nuka_bunny_water_demo PRIVATE
         nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2
         nuka_runtime_gpu nuka_runtime nuka_import nuka_cooker
-        nuka_contact_wrench nuka_collision_gpu nuka_core nuka_phi)
+        nuka_collision_gpu nuka_core nuka_phi)
 
     add_executable(nuka_elastoplastic_bunny_demo
         ${CMAKE_SOURCE_DIR}/examples/demo/elastoplastic_bunny_demo.cpp)
@@ -1740,7 +1734,7 @@ if(CMAKE_CUDA_COMPILER)
     target_link_libraries(nuka_elastoplastic_bunny_demo PRIVATE
         nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2
         nuka_runtime_gpu nuka_runtime nuka_import nuka_cooker
-        nuka_contact_wrench nuka_collision_gpu nuka_core nuka_phi)
+        nuka_collision_gpu nuka_core nuka_phi)
 
     # --- Offline RHI replay gate: the host render layer (nuka_rhi) over the
     # PHI-unified tracer must add ZERO numeric change vs driving RtBackendI
@@ -1878,7 +1872,6 @@ if(CMAKE_CUDA_COMPILER)
             nuka_runtime
             nuka_import
             nuka_scene_cook
-            nuka_contact_wrench
             nuka_core
             nuka_phi
             GTest::gtest_main
@@ -1969,7 +1962,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2016,7 +2008,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2033,7 +2024,7 @@ if(NK_BUILD_VULKAN_VALIDATION)
     target_link_libraries(nuka_go2_skill_video_cuda PRIVATE
         nuka_scene_cook nuka_render nuka_phi2_rt nuka_nk nuka_phi2
         nuka_runtime_gpu nuka_runtime nuka_import nuka_cooker
-        nuka_contact_wrench nuka_collision_gpu nuka_core nuka_phi)
+        nuka_collision_gpu nuka_core nuka_phi)
 
 
     # MLS-MPM headline clip: a fixed-corotated elastic jelly ball (densely sampled
@@ -2062,7 +2053,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2094,7 +2084,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2126,7 +2115,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2163,7 +2151,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2193,7 +2180,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2231,7 +2217,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
@@ -2263,7 +2248,6 @@ if(NK_BUILD_VULKAN_VALIDATION)
             nuka_runtime
             nuka_import
             nuka_cooker
-            nuka_contact_wrench
             nuka_collision_gpu
             nuka_core
             nuka_phi
